@@ -2,7 +2,7 @@
 
 use super::{
     project_scalar_plan, ExecutionCompositionBindingV3, ExecutionExpressionV3, ExecutionFamilyV3,
-    ExecutionItemV3, ExecutionRecordFieldV3, ExecutionRelationV3, ExecutionRelationalOperatorV3,
+    ExecutionItemV3, ExecutionRelationV3, ExecutionRelationalOperatorV3,
 };
 use quanta_gqlang_v2_sema::{
     ExpressionTypeStateV2, ResolvedScanSourceV2, ScalarSourceProjectReadV3,
@@ -113,47 +113,20 @@ pub fn scalar_relation_projection_demand_v3(
         {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         }
-        let TypedExprShapeV2::Path { base, segments } = expr.shape() else {
-            return Err(ScalarProjectionFailureV3::UnsupportedShape);
-        };
-        let [segment] = segments.as_slice() else {
+        let TypedExprShapeV2::Path { base, .. } = expr.shape() else {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         };
         let base_expr = read
             .expression_v3(*base)
             .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
-        let TypedExprShapeV2::Binding(binding) = base_expr.shape() else {
-            return Err(ScalarProjectionFailureV3::UnsupportedShape);
-        };
-        if base_expr.key() != *base {
+        if base_expr.key() != *base || !matches!(base_expr.shape(), TypedExprShapeV2::Binding(_)) {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         }
-        let ExpressionTypeStateV2::Known(base_value) = base_expr.type_state() else {
-            return Err(ScalarProjectionFailureV3::UnsupportedShape);
-        };
-        let base_record = base_value
-            .as_record()
-            .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
-        let base_record_bytes = base_record
-            .fields()
-            .iter()
-            .try_fold(
-                boxed_slots_peak::<ExecutionRecordFieldV3>(base_record.fields().len())
-                    .ok_or(ScalarProjectionFailureV3::DemandOverflow)?,
-                |sum, field| {
-                    let value = field.value_type();
-                    if value.as_type().as_scalar().is_none() && !value.is_null() {
-                        return None;
-                    }
-                    sum.checked_add(field.name().len())
-                },
-            )
-            .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
+        let path_bytes = bounded::expression_projection_bytes(expr)?;
+        let base_bytes = bounded::expression_projection_bytes(base_expr)?;
         bytes = bytes
-            .checked_add(base_record_bytes)
-            .and_then(|value| value.checked_add(binding.canonical_name().len()))
-            .and_then(|value| value.checked_add(boxed_slots_peak::<String>(1)?))
-            .and_then(|value| value.checked_add(segment.name().len()))
+            .checked_add(path_bytes)
+            .and_then(|value| value.checked_add(base_bytes))
             .ok_or(ScalarProjectionFailureV3::DemandOverflow)?;
     }
     Ok(bytes)

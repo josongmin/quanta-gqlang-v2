@@ -1875,6 +1875,50 @@ fn bounded_grouped_schema_preserves_order_partition_and_string_sequence() {
             cardinality: ExecutionCardinalityV3::Sequence,
         },
     );
+
+    let aggregate = relation
+        .root()
+        .inputs()
+        .next()
+        .and_then(|sort| sort.inputs().next())
+        .expect("Limit and Sort retain the aggregate input");
+    let [_, array_id] = aggregate.expressions() else {
+        panic!("expected grouped key plus array expression");
+    };
+    let array = document
+        .expression(*array_id)
+        .expect("typed array expression");
+    let expected_array_bytes = 2 * std::mem::size_of::<Option<SourceQualifiedNodeIdV2>>()
+        + std::mem::size_of::<ExecutionValueTypeV3>()
+        + "array".len();
+    assert_eq!(
+        scalar_request::bounded::expression_projection_bytes(array).expect("array demand"),
+        expected_array_bytes,
+    );
+    let projected_array = scalar_request::bounded::expression(array).expect("bounded array");
+    let ExecutionExpressionShapeV3::Call {
+        target: ExecutionCallTargetV3::Builtin { name },
+        arguments,
+    } = projected_array.shape()
+    else {
+        panic!("expected projected builtin call");
+    };
+    assert_eq!(name, "array");
+    assert_eq!(projected_array.value_type(), names.value_type());
+    let [Some(member_id)] = arguments.as_ref() else {
+        panic!("expected one argument");
+    };
+    let member = document
+        .expression(*member_id)
+        .expect("typed array literal");
+    assert_eq!(
+        scalar_request::bounded::expression_projection_bytes(member).expect("literal demand"),
+        "x".len(),
+    );
+    assert!(matches!(
+        scalar_request::bounded::expression(member).expect("bounded literal").shape(),
+        ExecutionExpressionShapeV3::Literal(ExecutionLiteralV3::String(text)) if text == "x"
+    ));
 }
 
 #[test]

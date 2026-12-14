@@ -671,22 +671,33 @@ pub(super) fn project_expression(
     })
 }
 
+pub(super) fn project_literal_with_writer_v3<E>(
+    fact: &TypedLiteralFactV2,
+    copy: &mut impl FnMut(&str) -> Result<String, E>,
+) -> Result<ExecutionLiteralV3, E> {
+    Ok(match fact {
+        TypedLiteralFactV2::DeferredI128MinMagnitude => ExecutionLiteralV3::Int(i128::MIN),
+        TypedLiteralFactV2::Value(value) => match value {
+            TypedLiteralValueV2::Int(value) => ExecutionLiteralV3::Int(*value),
+            TypedLiteralValueV2::Float(value) => {
+                ExecutionLiteralV3::Float(ExecutionFiniteFloatV3(value.get().to_bits()))
+            }
+            TypedLiteralValueV2::Bool(value) => ExecutionLiteralV3::Bool(*value),
+            TypedLiteralValueV2::String(value) => ExecutionLiteralV3::String(copy(value)?),
+            TypedLiteralValueV2::Null => ExecutionLiteralV3::Null,
+        },
+    })
+}
+
 pub(super) fn project_expression_shape(
     shape: &TypedExprShapeV2,
 ) -> Result<ExecutionExpressionShapeV3, ExecutionClosureFailureV3> {
     Ok(match shape {
-        TypedExprShapeV2::Literal(fact) => ExecutionExpressionShapeV3::Literal(match fact {
-            TypedLiteralFactV2::DeferredI128MinMagnitude => ExecutionLiteralV3::Int(i128::MIN),
-            TypedLiteralFactV2::Value(value) => match value {
-                TypedLiteralValueV2::Int(value) => ExecutionLiteralV3::Int(*value),
-                TypedLiteralValueV2::Float(value) => {
-                    ExecutionLiteralV3::Float(ExecutionFiniteFloatV3(value.get().to_bits()))
-                }
-                TypedLiteralValueV2::Bool(value) => ExecutionLiteralV3::Bool(*value),
-                TypedLiteralValueV2::String(value) => ExecutionLiteralV3::String(value.clone()),
-                TypedLiteralValueV2::Null => ExecutionLiteralV3::Null,
-            },
-        }),
+        TypedExprShapeV2::Literal(fact) => ExecutionExpressionShapeV3::Literal(
+            project_literal_with_writer_v3(fact, &mut |value| {
+                Ok::<_, ExecutionClosureFailureV3>(value.to_owned())
+            })?,
+        ),
         TypedExprShapeV2::Binding(binding) => {
             ExecutionExpressionShapeV3::Binding(project_binding(binding))
         }

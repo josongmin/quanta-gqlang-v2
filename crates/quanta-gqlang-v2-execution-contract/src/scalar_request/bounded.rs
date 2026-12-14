@@ -2,13 +2,14 @@
 
 use super::{boxed_slots_peak, ScalarProjectionFailureV3};
 use crate::{
-    project_cardinality, project_value_type, ExecutionBindingV3, ExecutionExpressionShapeV3,
-    ExecutionExpressionV3, ExecutionFieldV3, ExecutionOrderKeyV3, ExecutionRecordFieldV3,
-    ExecutionSchemaV3, ExecutionSourceV3, ExecutionValueTypeV3,
+    project_cardinality, project_value_type, ExecutionBindingV3, ExecutionCallTargetV3,
+    ExecutionExpressionShapeV3, ExecutionExpressionV3, ExecutionFieldV3, ExecutionOrderKeyV3,
+    ExecutionRecordFieldV3, ExecutionSchemaV3, ExecutionSourceV3, ExecutionValueTypeV3,
 };
 use quanta_gqlang_v2_sema::{
-    CardinalityV1, ExpressionTypeStateV2, RelationOutputContractV2, ResolvedRelationSourceKindV2,
-    ResolvedValueBindingV2, ScalarTyV1, SourceQualifiedNodeIdV2, TypedExprShapeV2, TypedExprV2,
+    CardinalityV1, ExpressionTypeStateV2, RelationOutputContractV2, ResolvedCallTargetV2,
+    ResolvedRelationSourceKindV2, ResolvedValueBindingV2, ScalarTyV1, SourceQualifiedNodeIdV2,
+    TypedCallArgumentV2, TypedExprShapeV2, TypedExprV2, TypedLiteralFactV2, TypedLiteralValueV2,
     ValueTypeV1,
 };
 
@@ -45,6 +46,66 @@ fn scalar_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProje
     Ok(project_value_type(value))
 }
 
+fn plain_value_bytes(value: &ValueTypeV1) -> Option<usize> {
+    (value.as_type().as_scalar().is_some() || value.is_null()).then_some(0)
+}
+
+fn payload_bytes(expr: &TypedExprV2) -> Option<usize> {
+    let ExpressionTypeStateV2::Known(value) = expr.type_state() else {
+        return None;
+    };
+    match expr.shape() {
+        TypedExprShapeV2::Binding(binding) => {
+            let name_bytes = binding.canonical_name().len();
+            let Some(record) = value.as_record() else {
+                return name_bytes.checked_add(plain_value_bytes(value)?);
+            };
+            let slots = boxed_slots_peak::<ExecutionRecordFieldV3>(record.fields().len())?;
+            record
+                .fields()
+                .iter()
+                .try_fold(slots.checked_add(name_bytes)?, |total, field| {
+                    total
+                        .checked_add(field.name().len())?
+                        .checked_add(plain_value_bytes(field.value_type())?)
+                })
+        }
+        TypedExprShapeV2::Path { segments, .. } => {
+            let [segment] = segments.as_slice() else {
+                return None;
+            };
+            boxed_slots_peak::<String>(1)?
+                .checked_add(segment.name().len())?
+                .checked_add(plain_value_bytes(value)?)
+        }
+        TypedExprShapeV2::Literal(fact) => {
+            let bytes = match fact {
+                TypedLiteralFactV2::Value(TypedLiteralValueV2::String(text)) => text.len(),
+                _ => 0,
+            };
+            plain_value_bytes(value)?.checked_add(bytes)
+        }
+        TypedExprShapeV2::Call {
+            target: ResolvedCallTargetV2::Builtin(id),
+            arguments,
+        } => {
+            let [TypedCallArgumentV2::Expression(_)] = arguments.as_slice() else {
+                return None;
+            };
+            boxed_slots_peak::<Option<SourceQualifiedNodeIdV2>>(1)?
+                .checked_add(id.name()?.len())?
+                .checked_add(schema_value_bytes(value)?)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn expression_projection_bytes(
+    expr: &TypedExprV2,
+) -> Result<usize, ScalarProjectionFailureV3> {
+    payload_bytes(expr).ok_or(ScalarProjectionFailureV3::UnsupportedShape)
+}
+
 fn record_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3> {
     let record = value
         .as_record()
@@ -70,17 +131,24 @@ fn binding(
     })
 }
 
-pub(super) fn expression(
+pub(crate) fn expression(
     expr: &TypedExprV2,
 ) -> Result<ExecutionExpressionV3, ScalarProjectionFailureV3> {
     let ExpressionTypeStateV2::Known(value) = expr.type_state() else {
         return Err(ScalarProjectionFailureV3::UnsupportedShape);
     };
     let (value_type, shape) = match expr.shape() {
-        TypedExprShapeV2::Binding(value_binding) => (
-            record_value(value)?,
-            ExecutionExpressionShapeV3::Binding(binding(value_binding)?),
-        ),
+        TypedExprShapeV2::Binding(value_binding) => {
+            let value_type = if value.as_record().is_some() {
+                record_value(value)?
+            } else {
+                scalar_value(value)?
+            };
+            (
+                value_type,
+                ExecutionExpressionShapeV3::Binding(binding(value_binding)?),
+            )
+        }
         TypedExprShapeV2::Path { base, segments } => {
             let [segment] = segments.as_slice() else {
                 return Err(ScalarProjectionFailureV3::UnsupportedShape);
@@ -95,8 +163,36 @@ pub(super) fn expression(
                 },
             )
         }
-        TypedExprShapeV2::Literal(_)
-        | TypedExprShapeV2::Unary { .. }
+        TypedExprShapeV2::Literal(fact) => (
+            scalar_value(value)?,
+            ExecutionExpressionShapeV3::Literal(crate::projection::project_literal_with_writer_v3(
+                fact,
+                &mut string,
+            )?),
+        ),
+        TypedExprShapeV2::Call {
+            target: ResolvedCallTargetV2::Builtin(id),
+            arguments,
+        } => {
+            let [TypedCallArgumentV2::Expression(argument)] = arguments.as_slice() else {
+                return Err(ScalarProjectionFailureV3::UnsupportedShape);
+            };
+            let name = id
+                .name()
+                .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
+            let mut projected_arguments = slots::<Option<SourceQualifiedNodeIdV2>>(1)?;
+            projected_arguments.push(Some(*argument));
+            (
+                schema_value(value)?,
+                ExecutionExpressionShapeV3::Call {
+                    target: ExecutionCallTargetV3::Builtin {
+                        name: string(name)?,
+                    },
+                    arguments: projected_arguments.into_boxed_slice(),
+                },
+            )
+        }
+        TypedExprShapeV2::Unary { .. }
         | TypedExprShapeV2::Binary { .. }
         | TypedExprShapeV2::Call { .. }
         | TypedExprShapeV2::Paren { .. }
