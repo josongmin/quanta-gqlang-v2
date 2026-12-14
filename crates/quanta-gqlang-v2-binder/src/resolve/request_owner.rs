@@ -16,6 +16,9 @@ mod request_tests;
 #[path = "request_owner/composition.rs"]
 mod composition;
 
+#[path = "request_owner/grouped.rs"]
+mod grouped;
+
 struct RequestProjectDemandV3 {
     width: usize,
     output_names: usize,
@@ -270,6 +273,8 @@ impl<G: ModuleGraphViewV1> Binder<G> {
             || !self.result.relation_outputs.is_empty()
             || !self.result.partition_inputs.is_empty()
             || !self.result.partition_candidates.is_empty()
+            || self.result.request_partition_input.is_some()
+            || !self.result.request_partition_candidates.is_empty()
             || !self.result.capture_edges.is_empty()
             || !self.result.composition_bindings.is_empty()
             || self.result.request_composition_binding.is_some()
@@ -293,6 +298,12 @@ impl<G: ModuleGraphViewV1> Binder<G> {
                 source_id,
                 source,
             );
+        }
+        if let [ProgramItemHirV1::Query(query)] = document.items.as_slice() {
+            if let Some(grouped) = grouped::GroupedFilesBindingInputV3::read_v3(query) {
+                return self
+                    .resolve_grouped_files_with_request_owner_v3(grouped, root, source_id, source);
+            }
         }
         let demand = self.request_resolution_demand_v3(checked)?;
         self.request_resolution_storage = (demand.retained_bytes > 0)

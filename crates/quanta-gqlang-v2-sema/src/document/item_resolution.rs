@@ -688,6 +688,12 @@ pub(super) fn resolve_check_item(
 pub(super) struct ModuleImportAdapterV2<'a>(pub(super) &'a ResolvedGraphV2);
 
 impl ModuleGraphViewV1 for ModuleImportAdapterV2<'_> {
+    fn has_imported_name_v3(&self, name: &str) -> Option<bool> {
+        Some(self.0.visible_bindings().iter().any(|binding| {
+            binding.namespace_kind() == NamespaceKindV2::Value && binding.local_name() == name
+        }))
+    }
+
     fn imported_targets(&self, name: &str) -> Vec<String> {
         self.0
             .visible_bindings()

@@ -91,12 +91,14 @@ pub struct BindResultV1 {
     /// The input frame consumed by grouping. It is not the public group output
     /// and can be admitted later only by an exact aggregate-argument proof.
     partition_inputs: BTreeMap<HirNodeIdV1, Vec<BindingV1>>,
+    request_partition_input: Option<(HirNodeIdV1, [BindingV1; 1])>,
     /// Uncommitted partition-input name candidates. Only an exact later
     /// aggregate-call proof can authorize one; syntactic call position alone
     /// is never a successful semantic resolution. The accompanying `Local`
     /// resolution records provisional binding identity, not permission to read
     /// that binding outside the later checked aggregate-argument context.
     partition_candidates: BTreeMap<HirNodeIdV1, PartitionCandidateV1>,
+    request_partition_candidates: Vec<PartitionCandidateV1>,
     /// Exact correlation edges keyed by the relational-EXISTS boolean node.
     /// Every visited EXISTS owns an entry, including uncorrelated empty sets.
     capture_edges: BTreeMap<HirNodeIdV1, Vec<(HirNodeIdV1, HirNodeIdV1, usize)>>,
@@ -105,6 +107,31 @@ pub struct BindResultV1 {
     /// One admitted Composition LET, stored without a BTree node allocation.
     request_composition_binding: Option<((HirNodeIdV1, usize), BindingV1)>,
 }
+
+enum PartitionCandidatesIterV1<'a> {
+    Legacy(std::collections::btree_map::Values<'a, HirNodeIdV1, PartitionCandidateV1>),
+    Request(std::slice::Iter<'a, PartitionCandidateV1>),
+}
+
+impl<'a> Iterator for PartitionCandidatesIterV1<'a> {
+    type Item = &'a PartitionCandidateV1;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Legacy(values) => values.next(),
+            Self::Request(values) => values.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Legacy(values) => values.size_hint(),
+            Self::Request(values) => values.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for PartitionCandidatesIterV1<'_> {}
 
 enum RelationOutputsIterV1<'a> {
     Legacy(std::collections::btree_map::Iter<'a, HirNodeIdV1, Vec<BindingV1>>),
@@ -249,12 +276,18 @@ impl BindResultV1 {
     /// public output frame. The semantic owner validates aggregate use.
     #[must_use]
     pub fn partition_input(&self, group: HirNodeIdV1) -> Option<&[BindingV1]> {
+        if let Some((owner, input)) = &self.request_partition_input {
+            return (*owner == group).then_some(input.as_slice());
+        }
         self.partition_inputs.get(&group).map(Vec::as_slice)
     }
 
     /// Every deferred partition-input use in exact reference-ID order.
     pub fn partition_candidates(&self) -> impl ExactSizeIterator<Item = &PartitionCandidateV1> {
-        self.partition_candidates.values()
+        if self.request_partition_input.is_some() {
+            return PartitionCandidatesIterV1::Request(self.request_partition_candidates.iter());
+        }
+        PartitionCandidatesIterV1::Legacy(self.partition_candidates.values())
     }
 
     /// Whether the relational-EXISTS node was visited and therefore owns an

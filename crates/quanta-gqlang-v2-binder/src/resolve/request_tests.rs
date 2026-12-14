@@ -589,3 +589,142 @@ fn request_project_duplicate_diagnostic_keeps_first_source_binding() {
     drop((binder, declaration_storage, parent));
     assert_eq!(ledger.live.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn checked_files_group_preserves_partition_bindings_and_rejects_budget_shortfall() {
+    use quanta_gqlang_v2_hir::{
+        CallArgHirV1, CallArgsHirV1, OrderKeyHirV1, PathSegmentV1, SortDirectionHirV1,
+    };
+
+    let source = "from files f | group by f.path | project path as path, count(f.path) as n | order by path desc | limit 1";
+    let source_id = SourceIdV2::from_raw(82);
+    let builder = HirBuilderV1::new();
+    let files = builder.relation_source(
+        "files",
+        SpanV1::new(5, 10),
+        Some(AliasV1 {
+            name: "f".to_owned(),
+            span: SpanV1::new(11, 12),
+        }),
+        SpanV1::new(0, 12),
+    );
+    let path = |start, end| {
+        builder
+            .try_path(
+                builder.symbol("f", SpanV1::new(start, start + 1)),
+                vec![PathSegmentV1 {
+                    name: "path".to_owned(),
+                    span: SpanV1::new(start + 2, end),
+                }],
+                SpanV1::new(start, end),
+            )
+            .unwrap()
+    };
+    let group = builder
+        .group_by(files, vec![path(24, 30)], SpanV1::new(0, 30))
+        .unwrap();
+    let group_id = group.id;
+    let count = builder.call(
+        "count",
+        SpanV1::new(55, 60),
+        CallArgsHirV1::try_new(vec![CallArgHirV1::Expr(path(61, 67))]).unwrap(),
+        SpanV1::new(55, 68),
+    );
+    let call_id = count.id;
+    let project = builder
+        .try_project(
+            group,
+            vec![
+                ProjectionItemV1 {
+                    value: builder.symbol("path", SpanV1::new(41, 45)),
+                    alias: Some(AliasV1 {
+                        name: "path".to_owned(),
+                        span: SpanV1::new(49, 53),
+                    }),
+                },
+                ProjectionItemV1 {
+                    value: count,
+                    alias: Some(AliasV1 {
+                        name: "n".to_owned(),
+                        span: SpanV1::new(72, 73),
+                    }),
+                },
+            ],
+            SpanV1::new(0, 73),
+        )
+        .unwrap();
+    let sort = builder
+        .order_by(
+            project,
+            vec![OrderKeyHirV1::nulls_last(
+                builder.symbol("path", SpanV1::new(85, 89)),
+                SortDirectionHirV1::Desc,
+            )],
+            SpanV1::new(0, 94),
+        )
+        .unwrap();
+    let span = SpanV1::new(0, source.len());
+    let query = builder.query(builder.limit(sort, 1, span), None, span);
+    let mut ordinary = Binder::new(crate::ModuleGraphV1::new());
+    ordinary.resolve_query(&query);
+    let ordinary = ordinary.finish();
+    assert!(ordinary.is_ok());
+    let checked = CheckedHirDocumentOwnedV2::try_new(HirDocumentV1 {
+        source_id,
+        source_len: source.len(),
+        items: vec![ProgramItemHirV1::Query(Box::new(query))],
+    })
+    .unwrap();
+
+    let ledger = Arc::new(Ledger {
+        live: AtomicU64::new(0),
+        limit: AtomicU64::new(u64::MAX),
+    });
+    let sink = Sink(ledger.clone());
+    let root = FrontendRequestMaterializationRootV3::from_issued_sink_v3(source_id, source, &sink);
+    let parent = root.reserve_v3(source_id, source, 1).unwrap();
+    let declare = || {
+        Binder::new(crate::ModuleGraphV1::new())
+            .declare_checked_program_with_request_owner_v3(
+                &checked, &root, source_id, source, &parent,
+            )
+            .unwrap()
+    };
+    let bound = declare()
+        .resolve_checked_source_bindings_with_request_owner_v3(
+            &checked, &root, source_id, source, &parent,
+        )
+        .unwrap();
+    assert_eq!(bound.validate_owner_v3(&root, source_id, source), Ok(()));
+    assert_eq!(bound.bound.resolutions(), ordinary.resolutions());
+    assert!(bound
+        .bound
+        .relation_outputs()
+        .eq(ordinary.relation_outputs()));
+    assert_eq!(
+        bound.bound.partition_input(group_id),
+        ordinary.partition_input(group_id)
+    );
+    assert!(bound
+        .bound
+        .partition_candidates()
+        .eq(ordinary.partition_candidates()));
+    let candidate = bound.bound.partition_candidates().next().unwrap();
+    assert_eq!(candidate.call_stack(), &[call_id]);
+    assert_eq!(candidate.group(), group_id);
+    drop(bound);
+
+    let binder = declare();
+    let before = ledger.live.load(Ordering::SeqCst);
+    ledger.limit.store(before, Ordering::SeqCst);
+    assert!(matches!(
+        binder.resolve_checked_source_bindings_with_request_owner_v3(
+            &checked, &root, source_id, source, &parent,
+        ),
+        Err(BinderDeclarationRequestErrorV3::Storage(
+            FrontendStorageRefusalV3::BudgetRejected,
+        )),
+    ));
+    drop(parent);
+    assert_eq!(ledger.live.load(Ordering::SeqCst), 0);
+}

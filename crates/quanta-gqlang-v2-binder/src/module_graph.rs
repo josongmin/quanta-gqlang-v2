@@ -36,11 +36,21 @@ pub trait ModuleGraphViewV1 {
     ///   deterministically (`D28`); the order returned here is irrelevant
     ///   because the binder sorts candidates before reporting.
     fn imported_targets(&self, name: &str) -> Vec<String>;
+
+    /// Borrowed presence check for a request that cannot materialize import
+    /// targets. None means this graph cannot answer without allocating.
+    fn has_imported_name_v3(&self, _name: &str) -> Option<bool> {
+        None
+    }
 }
 
 impl<T: ModuleGraphViewV1 + ?Sized> ModuleGraphViewV1 for &T {
     fn imported_targets(&self, name: &str) -> Vec<String> {
         T::imported_targets(*self, name)
+    }
+
+    fn has_imported_name_v3(&self, name: &str) -> Option<bool> {
+        T::has_imported_name_v3(*self, name)
     }
 }
 
@@ -94,6 +104,10 @@ impl ModuleGraphV1 {
 }
 
 impl ModuleGraphViewV1 for ModuleGraphV1 {
+    fn has_imported_name_v3(&self, name: &str) -> Option<bool> {
+        Some(self.entries.contains_key(name))
+    }
+
     fn imported_targets(&self, name: &str) -> Vec<String> {
         self.entries
             .get(name)
