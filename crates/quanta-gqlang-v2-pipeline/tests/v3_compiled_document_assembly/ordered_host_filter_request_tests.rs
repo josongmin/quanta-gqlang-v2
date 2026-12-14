@@ -157,22 +157,23 @@ fn request_owned_ordered_host_filter_seals_exact_conjunction_and_sort_binding_v3
         (lhs, "=", "named_symbol", "duplicate"),
         (rhs, ">", "callee_name", "helper"),
     ] {
-        let ExecutionExpressionShapeReadV3::Compare { operator, lhs, rhs } = expression(id).shape()
+        let ExecutionExpressionShapeReadV3::Compare { operator, lhs, rhs } =
+            expression(*id).shape()
         else {
             panic!("expected typed comparison child");
         };
         assert_eq!(operator.symbol(), symbol);
-        let ExecutionExpressionShapeReadV3::Path { base, segments } = expression(lhs).shape()
+        let ExecutionExpressionShapeReadV3::Path { base, segments } = expression(*lhs).shape()
         else {
             panic!("expected checked host field");
         };
         assert_eq!(segments.get(0), Some(field));
-        let ExecutionExpressionShapeReadV3::Binding(binding) = expression(base).shape() else {
+        let ExecutionExpressionShapeReadV3::Binding(binding) = expression(*base).shape() else {
             panic!("expected scan alias");
         };
         assert_eq!(binding.owner_node(), scan.stage().node_id.raw());
         assert!(
-            matches!(expression(rhs).shape(), ExecutionExpressionShapeReadV3::Literal(ExecutionLiteralReadV3::String(text)) if text == literal)
+            matches!(expression(*rhs).shape(), ExecutionExpressionShapeReadV3::Literal(ExecutionLiteralReadV3::String(text)) if text == literal)
         );
     }
     drop(admitted);
