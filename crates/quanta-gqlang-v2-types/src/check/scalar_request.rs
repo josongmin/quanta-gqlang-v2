@@ -25,6 +25,12 @@ pub use composition::{
 mod grouped;
 pub use grouped::{check_grouped_files_with_request_owner_v3, grouped_files_type_storage_upper_v3};
 
+#[path = "scalar_request/ordered_host_filter.rs"]
+mod ordered_host_filter;
+pub use ordered_host_filter::{
+    check_ordered_host_filter_with_request_owner_v3, ordered_host_filter_type_storage_upper_v3,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ScalarProjectionRequestErrorV3 {
     UnsupportedShape,

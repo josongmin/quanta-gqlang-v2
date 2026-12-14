@@ -321,6 +321,43 @@ fn validate_grouped_files_binder_v3(
     Ok(())
 }
 
+fn validate_ordered_host_filter_binder_v3(
+    input: &quanta_gqlang_v2_hir::OrderedHostFilterQueryV3<'_>,
+    reader: &dyn BinderEvidenceReaderV3,
+) -> Result<(), SourceBodyTypesRequestErrorV3> {
+    let unsupported = || SourceBodyTypesRequestErrorV3::UnsupportedShape;
+    let [scan] = reader
+        .relation_output(input.scan.id)
+        .ok_or_else(unsupported)?
+    else {
+        return Err(unsupported());
+    };
+    let projected = reader
+        .relation_output(input.projected.id)
+        .ok_or_else(unsupported)?;
+    let sort_binding = projected.get(input.sort_index).ok_or_else(unsupported)?;
+    if scan.kind != BinderKindV1::Alias
+        || scan.identity() != (input.scan.id, 0)
+        || scan.name != input.alias.name
+        || sort_binding.identity() != (input.projected.id, input.sort_index)
+        || !matches!(
+            reader.target_of_use(input.sort.value.id, input.sort.value.span, &sort_binding.name),
+            Some(ResolvedTargetV1::Local(target)) if target == sort_binding
+        )
+    {
+        return Err(unsupported());
+    }
+    for comparison in &input.comparisons {
+        if !matches!(
+            reader.target_of_use(comparison.base.id, comparison.base.span, &scan.name),
+            Some(ResolvedTargetV1::Local(target)) if target == scan
+        ) {
+            return Err(unsupported());
+        }
+    }
+    Ok(())
+}
+
 /// Produce actual Types facts from the sealed Binder owner. This first source
 /// family is deliberately finite: one bare Query or inline View over an authored
 /// host Source -> optional single Filter -> Project of scalar one-segment paths. Other families stop before
@@ -364,6 +401,13 @@ pub fn type_source_inline_view_with_request_owner_v3<'authority>(
         }
         _ => None,
     };
+    let ordered = match checked.document().items.as_slice() {
+        [ProgramItemHirV1::Query(query)] => {
+            quanta_gqlang_v2_hir::OrderedHostFilterQueryV3::read_v3(query)
+                .map(|ordered| (query.as_ref(), ordered))
+        }
+        _ => None,
+    };
     let (query, result) = if let Some((query, grouped)) = grouped {
         let host = authority
             .relations()
@@ -396,6 +440,34 @@ pub fn type_source_inline_view_with_request_owner_v3<'authority>(
                 root,
                 source_id,
                 source,
+            ),
+        )
+    } else if let Some((query, ordered)) = ordered {
+        let host = authority
+            .relations()
+            .get(&ordered.source.name)
+            .filter(|host| {
+                host.id().authority() == quanta_gqlang_v2_types::RelationAuthorityV2::Host
+            })
+            .ok_or(SourceBodyTypesRequestErrorV3::UnsupportedShape)?;
+        if session
+            .validator
+            .has_current_catalog_spelling_v3(&ordered.source.name)
+        {
+            return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+        }
+        validate_ordered_host_filter_binder_v3(&ordered, bound.evidence_v3())?;
+        let row = host.relation_type().row();
+        let bytes =
+            quanta_gqlang_v2_types::ordered_host_filter_type_storage_upper_v3(&ordered, row)
+                .ok_or(SourceBodyTypesRequestErrorV3::DemandOverflow)?;
+        let storage = root
+            .reserve_v3(source_id, source, bytes)
+            .map_err(SourceBodyTypesRequestErrorV3::Storage)?;
+        (
+            query,
+            quanta_gqlang_v2_types::check_ordered_host_filter_with_request_owner_v3(
+                &checked, extended, row, builtins, storage, root, source_id, source,
             ),
         )
     } else {

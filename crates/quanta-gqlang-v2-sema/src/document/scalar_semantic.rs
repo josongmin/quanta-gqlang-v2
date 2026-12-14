@@ -376,7 +376,7 @@ impl AdmittedScalarSemanticDocumentV3<'_> {
 
     /// The exact request-checked Query and its complete typed expression table.
     #[must_use]
-    pub fn grouped_relation_v3(&self) -> Option<&crate::TypedRelationV2> {
+    pub fn bounded_unary_relation_v3(&self) -> Option<&crate::TypedRelationV2> {
         let relation = &self.body.relation;
         (self.kind == AdmittedScalarSemanticKindV3::Query
             && matches!(relation.root(), crate::TypedRelationExprV2::Limit(..)))
@@ -384,7 +384,7 @@ impl AdmittedScalarSemanticDocumentV3<'_> {
     }
 
     #[must_use]
-    pub fn grouped_expressions_v3(
+    pub fn bounded_unary_expressions_v3(
         &self,
     ) -> &[(crate::SourceQualifiedNodeIdV2, crate::TypedExprV2)] {
         &self.body.expressions

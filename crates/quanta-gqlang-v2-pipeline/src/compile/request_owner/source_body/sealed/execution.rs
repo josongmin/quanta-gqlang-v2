@@ -4,8 +4,8 @@ use super::PlannedSourceBodyRequestSourceV3;
 use crate::execution::{ExecutionDocumentV3, ExecutionFamilyV3, ExecutionItemV3};
 use quanta_gqlang_v2_algebra::AlgebraFamilyV2;
 use quanta_gqlang_v2_execution_contract::producer::{
-    grouped_relation_projection_demand_v3, onelet_composition_projection_demand_v3,
-    project_grouped_item_v3, project_onelet_item_v3, project_scalar_item_v3,
+    bounded_unary_projection_demand_v3, onelet_composition_projection_demand_v3,
+    project_bounded_unary_item_v3, project_onelet_item_v3, project_scalar_item_v3,
     scalar_relation_projection_demand_v3, seal_source_item_v3, ProjectedSourceItemV3,
     ScalarProjectionFailureV3,
 };
@@ -919,8 +919,10 @@ pub fn project_source_body_with_request_owner_v3<'authority>(
             .map_err(ScalarExecutionRequestErrorV3::Storage)?;
         let (item, permit) = {
             let bytes = match &plan {
-                AdmittedSourcePlanV3::Scalar(scalar) if scalar.grouped_read_v3().is_some() => {
-                    grouped_relation_projection_demand_v3(scalar)?
+                AdmittedSourcePlanV3::Scalar(scalar)
+                    if scalar.bounded_unary_read_v3().is_some() =>
+                {
+                    bounded_unary_projection_demand_v3(scalar)?
                 }
                 AdmittedSourcePlanV3::Scalar(scalar) => {
                     let read = scalar
@@ -936,8 +938,10 @@ pub fn project_source_body_with_request_owner_v3<'authority>(
                 .reserve_v3(plan.item_id_v3().source_id(), source, bytes)
                 .map_err(ScalarExecutionRequestErrorV3::Storage)?;
             let item = match &plan {
-                AdmittedSourcePlanV3::Scalar(scalar) if scalar.grouped_read_v3().is_some() => {
-                    ProjectedSourceItemV3::Scalar(project_grouped_item_v3(scalar)?)
+                AdmittedSourcePlanV3::Scalar(scalar)
+                    if scalar.bounded_unary_read_v3().is_some() =>
+                {
+                    ProjectedSourceItemV3::Scalar(project_bounded_unary_item_v3(scalar)?)
                 }
                 AdmittedSourcePlanV3::Scalar(scalar) => {
                     let read = scalar

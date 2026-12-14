@@ -196,7 +196,7 @@ pub(super) fn planned_nine_request<'a>(
     .expect("plan")
 }
 
-fn new_sink(live: &Arc<AtomicU64>) -> BodyRequestSinkV3 {
+pub(super) fn new_sink(live: &Arc<AtomicU64>) -> BodyRequestSinkV3 {
     BodyRequestSinkV3 {
         live: Arc::clone(live),
         limit: AtomicU64::new(u64::MAX),

@@ -18,7 +18,7 @@ use quanta_gqlang_v2_types::{
 /// BTree provenance or issuing a detached V2 lowering product.
 pub struct AdmittedScalarAlgebraV3<'authority> {
     semantic: AdmittedScalarSemanticDocumentV3<'authority>,
-    grouped: Option<(crate::CheckedAlgebraNodeV2, FrontendRetainedStoragePermitV3)>,
+    bounded_unary: Option<(crate::CheckedAlgebraNodeV2, FrontendRetainedStoragePermitV3)>,
 }
 
 /// The two authenticated Query roots remain with the Composition semantic owner.
@@ -172,7 +172,7 @@ impl AdmittedScalarAlgebraV3<'_> {
 
     #[must_use]
     pub fn root_family_v3(&self) -> AlgebraFamilyV2 {
-        self.grouped
+        self.bounded_unary
             .as_ref()
             .map_or(AlgebraFamilyV2::Project, |(root, _)| root.family())
     }
@@ -183,13 +183,13 @@ impl AdmittedScalarAlgebraV3<'_> {
     }
 
     #[must_use]
-    pub fn grouped_root_v3(&self) -> Option<&crate::CheckedAlgebraNodeV2> {
-        self.grouped.as_ref().map(|(root, _)| root)
+    pub fn bounded_unary_root_v3(&self) -> Option<&crate::CheckedAlgebraNodeV2> {
+        self.bounded_unary.as_ref().map(|(root, _)| root)
     }
 
     #[must_use]
-    pub fn grouped_semantic_v3(&self) -> Option<&AdmittedScalarSemanticDocumentV3<'_>> {
-        self.grouped.as_ref().map(|_| &self.semantic)
+    pub fn bounded_unary_semantic_v3(&self) -> Option<&AdmittedScalarSemanticDocumentV3<'_>> {
+        self.bounded_unary.as_ref().map(|_| &self.semantic)
     }
 
     #[must_use]
@@ -202,7 +202,7 @@ impl AdmittedScalarAlgebraV3<'_> {
         root: &FrontendRequestMaterializationRootV3<'_>,
         source: &str,
     ) -> Result<(), FrontendStorageRefusalV3> {
-        if let Some((_, storage)) = &self.grouped {
+        if let Some((_, storage)) = &self.bounded_unary {
             storage.validate_owner_v3(root, self.semantic.source_id_v3(), source)?;
         }
         self.semantic.validate_owner_v3(root, source)
@@ -353,7 +353,7 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
     semantic
         .validate_owner_v3(root, source)
         .map_err(ScalarAlgebraRequestErrorV3::Storage)?;
-    if semantic.grouped_relation_v3().is_some() {
+    if let Some(relation) = semantic.bounded_unary_relation_v3() {
         if semantic.budget_receipt_v3().max_semantic_steps() < 5 {
             return Err(ScalarAlgebraRequestErrorV3::SemanticStepLimit);
         }
@@ -362,9 +362,16 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
         // cells but retain their provenance and column buffers.
         let field_bytes = std::mem::size_of::<quanta_gqlang_v2_sema::OutputColumnContractV2>()
             + std::mem::size_of::<TypedExprV2>();
+        let stage_payload =
+            std::iter::successors(Some(relation.root()), |stage| stage.inputs().next())
+                .try_fold(0_usize, |bytes, stage| {
+                    bytes.checked_add(stage.output().request_unary_clone_storage_upper_v3()?)
+                })
+                .ok_or(ScalarAlgebraRequestErrorV3::DemandOverflow)?;
         let bytes = semantic
             .expression_count_v3()
             .checked_mul(8 * field_bytes)
+            .and_then(|bytes| bytes.checked_add(stage_payload.checked_mul(2)?))
             .and_then(|bytes| bytes.checked_add(source.len().checked_mul(16)?))
             .and_then(|bytes| {
                 bytes.checked_add(16 * std::mem::size_of::<crate::CheckedAlgebraNodeV2>())
@@ -373,11 +380,11 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
         let storage = root
             .reserve_v3(semantic.source_id_v3(), source, bytes)
             .map_err(ScalarAlgebraRequestErrorV3::Storage)?;
-        let lowered = crate::normalize::lower_grouped_files_v3(&semantic)
+        let lowered = crate::normalize::lower_bounded_unary_v3(&semantic)
             .map_err(|error| ScalarAlgebraRequestErrorV3::Algebra(error.kind()))?;
         return Ok(AdmittedScalarAlgebraV3 {
             semantic,
-            grouped: Some((lowered, storage)),
+            bounded_unary: Some((lowered, storage)),
         });
     }
     let view = semantic
@@ -390,7 +397,7 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
     checked_scalar_view(&view, false)?;
     Ok(AdmittedScalarAlgebraV3 {
         semantic,
-        grouped: None,
+        bounded_unary: None,
     })
 }
 

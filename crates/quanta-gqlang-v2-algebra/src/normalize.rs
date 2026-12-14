@@ -695,51 +695,68 @@ fn assemble<'expr>(
 
 /// Normalize the five authenticated unary stages through the same constructors
 /// and expression-custody checks used by the ordinary Algebra walk.
-pub(super) fn lower_grouped_files_v3(
+pub(super) fn lower_bounded_unary_v3(
     semantic: &quanta_gqlang_v2_sema::AdmittedScalarSemanticDocumentV3<'_>,
 ) -> Result<CheckedAlgebraNodeV2, AlgebraDiagnosticV2> {
-    let relation = semantic.grouped_relation_v3().ok_or_else(|| {
+    let relation = semantic.bounded_unary_relation_v3().ok_or_else(|| {
         AlgebraDiagnosticV2::new(
             AlgebraFailureKindV2::InvalidStageContract,
             None,
-            "missing checked Files Group",
+            "missing checked unary relation",
         )
     })?;
     let mut stage = relation.root();
     let mut stages = Vec::with_capacity(5);
-    for plan in [
-        StagePlan::Limit,
-        StagePlan::Sort,
-        StagePlan::Project,
-        StagePlan::Group,
-        StagePlan::Scan,
-    ] {
-        let valid = matches!(
-            (&plan, stage),
-            (StagePlan::Limit, TypedRelationExprV2::Limit(..))
-                | (StagePlan::Sort, TypedRelationExprV2::Sort(_))
-                | (StagePlan::Project, TypedRelationExprV2::Project(_))
-                | (StagePlan::Group, TypedRelationExprV2::Group(_))
-                | (StagePlan::Scan, TypedRelationExprV2::Scan(_))
-        );
+    let mut grouped = false;
+    for depth in 0..5 {
+        let plan = match (depth, stage) {
+            (0, TypedRelationExprV2::Limit(..)) => StagePlan::Limit,
+            (1, TypedRelationExprV2::Sort(_)) => StagePlan::Sort,
+            (2, TypedRelationExprV2::Project(_)) => StagePlan::Project,
+            (3, TypedRelationExprV2::Group(_)) => {
+                grouped = true;
+                StagePlan::Group
+            }
+            (3, TypedRelationExprV2::Filter(_)) => {
+                let predicate = stage
+                    .predicate()
+                    .filter(|root| {
+                        matches!(root.expression().shape(), TypedExprShapeV2::And { .. })
+                    })
+                    .ok_or_else(|| {
+                        failure(
+                            AlgebraFailureKindV2::InvalidStageContract,
+                            stage.location(),
+                            "bounded Host Filter must retain its checked conjunction",
+                        )
+                    })?;
+                // The execution contract consumes this exact And root.
+                // It contains two scalar compares and no relational EXISTS.
+                StagePlan::Filter {
+                    exists: Vec::new(),
+                    ordinary: vec![predicate.clone()],
+                }
+            }
+            (4, TypedRelationExprV2::Scan(_)) => StagePlan::Scan,
+            _ => {
+                return Err(failure(
+                    AlgebraFailureKindV2::InvalidStageContract,
+                    stage.location(),
+                    "invalid bounded unary stage",
+                ))
+            }
+        };
         let mut children = stage.inputs();
         let child = children.next();
-        if !valid
-            || children.next().is_some()
-            || (child.is_none() != matches!(&plan, StagePlan::Scan))
-        {
-            return Err(failure(
-                AlgebraFailureKindV2::InvalidStageContract,
-                stage.location(),
-                "invalid grouped Files stage",
-            ));
+        if children.next().is_some() || (child.is_none() != matches!(&plan, StagePlan::Scan)) {
+            return Err(invalid_arity(stage.location()));
         }
         stages.push((stage, plan));
         if let Some(child) = child {
             stage = child;
         }
     }
-    let table = semantic.grouped_expressions_v3();
+    let table = semantic.bounded_unary_expressions_v3();
     let expression = |key| {
         table
             .binary_search_by_key(&key, |(id, _)| *id)
@@ -752,18 +769,22 @@ pub(super) fn lower_grouped_files_v3(
         results.push(node);
     }
     let node = take_one(&mut results, relation.location())?;
+    let projection = if grouped {
+        AlgebraFamilyV2::Aggregate
+    } else {
+        AlgebraFamilyV2::Project
+    };
     if node.output() != relation.output()
-        || !matches!(
-            node.unary_input_v3()
-                .and_then(CheckedAlgebraNodeV2::unary_input_v3)
-                .map(CheckedAlgebraNodeV2::family),
-            Some(AlgebraFamilyV2::Aggregate)
-        )
+        || node
+            .unary_input_v3()
+            .and_then(CheckedAlgebraNodeV2::unary_input_v3)
+            .map(CheckedAlgebraNodeV2::family)
+            != Some(projection)
     {
         return Err(failure(
             AlgebraFailureKindV2::InvalidStageContract,
             relation.location(),
-            "grouped Files projection must fold",
+            "bounded unary projection changed family or output",
         ));
     }
     Ok(node)

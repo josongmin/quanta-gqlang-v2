@@ -1,4 +1,4 @@
-//! Materialize the bounded Files pipeline with the ordinary relation owner.
+//! Materialize the finite unary pipelines with the ordinary relation owner.
 
 use super::{
     reserve_scalar_body_vec_v3, AdmittedSourceBodyMaterializationDiagnosticV3,
@@ -10,14 +10,36 @@ use super::{
 use crate::document::{
     document_failure, location, materialize_relation, ViewMaterializationInputsV2,
 };
-use quanta_gqlang_v2_hir::GroupedFilesQueryV3;
 use std::{collections::BTreeMap, mem::size_of};
 
-pub(super) fn materialize_grouped_files_v3<'authority>(
+pub(super) fn scan_materialization_bytes_v3(
+    host: &quanta_gqlang_v2_types::RelationSourceV2,
+) -> Option<usize> {
+    let source_id = host.id();
+    let names = source_id
+        .namespace()
+        .as_str()
+        .len()
+        .checked_add(source_id.qualified_name().len())?;
+    let row = host.relation_type().row();
+    // Scan and Filter each retain the full Host column proof. The final
+    // schema and temporary stage clones all retain the same source identity.
+    let columns = row.fields().iter().try_fold(0_usize, |bytes, field| {
+        bytes
+            .checked_add(size_of::<crate::OutputColumnContractV2>())?
+            .checked_add(field.name().len().checked_mul(2)?)?
+            .checked_add(names)
+    })?;
+    columns.checked_mul(4)?.checked_add(names.checked_mul(12)?)
+}
+
+pub(super) fn materialize_bounded_unary_v3<'authority>(
     typed: AdmittedSourceBodyTypesV3<'authority>,
     topology: &AdmittedSourceViewTopologyV3,
     root: &FrontendRequestMaterializationRootV3<'_>,
     source: &str,
+    fields: usize,
+    scan_bytes: usize,
 ) -> Result<AdmittedSourceInlineViewBodyV3<'authority>, Error> {
     let source_id = typed.source_id_v3();
     let [ProgramItemHirV1::Query(query)] = typed
@@ -30,8 +52,6 @@ pub(super) fn materialize_grouped_files_v3<'authority>(
     else {
         return Err(Error::UnsupportedShape);
     };
-    let input = GroupedFilesQueryV3::read_v3(query).ok_or(Error::UnsupportedShape)?;
-    let fields = input.projections.len();
     let facts = typed.facts.len();
     // The five unary stages keep at most four child slots. Group and
     // Sort also retain one key, one input binding, and the ordered row
@@ -48,6 +68,7 @@ pub(super) fn materialize_grouped_files_v3<'authority>(
     let bytes = facts
         .checked_mul(expression_bytes * 16)
         .and_then(|bytes| bytes.checked_add(fields.checked_mul(field_bytes * 12)?))
+        .and_then(|bytes| bytes.checked_add(scan_bytes))
         .and_then(|bytes| bytes.checked_add(source.len().checked_mul(24)?))
         .and_then(|bytes| bytes.checked_add(32 * size_of::<TypedRelationExprV2>()))
         .and_then(|bytes| bytes.checked_add(crate::diagnostic::MAX_MESSAGE_BYTES))

@@ -44,6 +44,7 @@ mod integrity;
 mod item;
 mod relation;
 mod request_grouped;
+mod request_host_filter;
 mod request_storage;
 mod shape;
 mod span;
@@ -66,6 +67,7 @@ pub use depth::{
 };
 pub use id::{HirNodeIdGen, HirNodeIdV1};
 pub use request_grouped::{GroupedFilesProjectionV3, GroupedFilesQueryV3};
+pub use request_host_filter::{HostFilterComparisonV3, OrderedHostFilterQueryV3};
 pub use request_storage::{
     FrontendRequestMaterializationRootV3, FrontendRequestStoragePermitV3,
     FrontendRequestStorageSinkV3, FrontendRetainedStoragePermitV3, FrontendStorageRefusalV3,

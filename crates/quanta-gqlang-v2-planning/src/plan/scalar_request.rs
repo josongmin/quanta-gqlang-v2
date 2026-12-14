@@ -210,15 +210,15 @@ impl AdmittedScalarPlanV3<'_> {
     }
 
     #[must_use]
-    pub fn grouped_read_v3(
+    pub fn bounded_unary_read_v3(
         &self,
     ) -> Option<(
         &quanta_gqlang_v2_algebra::CheckedAlgebraNodeV2,
         &quanta_gqlang_v2_sema::AdmittedScalarSemanticDocumentV3<'_>,
     )> {
         Some((
-            self.algebra.grouped_root_v3()?,
-            self.algebra.grouped_semantic_v3()?,
+            self.algebra.bounded_unary_root_v3()?,
+            self.algebra.bounded_unary_semantic_v3()?,
         ))
     }
 
@@ -385,10 +385,12 @@ pub fn plan_scalar_source_project_with_request_owner_v3<'authority>(
     algebra
         .validate_owner_v3(root, source)
         .map_err(ScalarPlanningRequestErrorV3::Storage)?;
-    if let (Some(tree), Some(semantic)) = (algebra.grouped_root_v3(), algebra.grouped_semantic_v3())
-    {
+    if let (Some(tree), Some(semantic)) = (
+        algebra.bounded_unary_root_v3(),
+        algebra.bounded_unary_semantic_v3(),
+    ) {
         let relation = semantic
-            .grouped_relation_v3()
+            .bounded_unary_relation_v3()
             .ok_or(ScalarPlanningRequestErrorV3::UnsupportedShape)?;
         // The ordinary planner visits five unary nodes, retaining five stack,
         // family, effect, capability and cardinality slots over the walk.
@@ -407,6 +409,11 @@ pub fn plan_scalar_source_project_with_request_owner_v3<'authority>(
         let facts = relational_facts(tree, &walk);
         let (result, cost) = classified_result_and_cost(&facts);
         let root_location = relation.location().clone();
+        let has_filter = tree
+            .unary_input_v3()
+            .and_then(|sort| sort.unary_input_v3())
+            .and_then(|project| project.unary_input_v3())
+            .is_some_and(|input| input.family() == AlgebraFamilyV2::Filter);
         return Ok(AdmittedScalarPlanV3 {
             algebra,
             result,
@@ -414,7 +421,7 @@ pub fn plan_scalar_source_project_with_request_owner_v3<'authority>(
             effects: walk.effects,
             policy: facts.policy,
             root_location,
-            has_filter: false,
+            has_filter,
         });
     }
     let (result, cost, effects, policy, root_location, has_filter) = {

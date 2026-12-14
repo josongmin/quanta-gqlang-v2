@@ -113,7 +113,16 @@ impl OutputProvenanceV2 {
     /// Build a unique source set.
     #[must_use]
     pub fn new(sources: impl IntoIterator<Item = ResolvedScanSourceV2>) -> Self {
-        Self(ProvenanceStorageV2::Set(sources.into_iter().collect()))
+        let mut sources = sources.into_iter();
+        let Some(first) = sources.next() else {
+            return Self::default();
+        };
+        if let Some(second) = sources.next() {
+            return Self(ProvenanceStorageV2::Set(
+                [first, second].into_iter().chain(sources).collect(),
+            ));
+        }
+        Self::from_single_source_v3(first)
     }
 
     pub(crate) fn from_single_source_v3(source: ResolvedScanSourceV2) -> Self {
@@ -271,6 +280,50 @@ impl RelationOutputContractV2 {
             .checked_add(source_bytes)
     }
 
+    /// Logical heap copied by cloning an output with one provenance source.
+    /// The record and checked locations retain their original owners.
+    #[must_use]
+    pub fn request_unary_clone_storage_upper_v3(&self) -> Option<usize> {
+        let ProvenanceStorageV2::Single(source) = &self.provenance.0 else {
+            return None;
+        };
+        let ResolvedScanSourceV2::Relation(id) = source else {
+            return None;
+        };
+        let source_bytes = id
+            .namespace()
+            .as_str()
+            .len()
+            .checked_add(id.qualified_name().len())?;
+        let initial = source_bytes
+            .checked_add(
+                self.partition_keys
+                    .len()
+                    .checked_mul(std::mem::size_of::<SourceQualifiedNodeIdV2>())?,
+            )?
+            .checked_add(
+                self.ordering
+                    .len()
+                    .checked_mul(std::mem::size_of::<OrderKeyContractV2>())?,
+            )?;
+        self.columns.iter().try_fold(initial, |bytes, column| {
+            let bytes = bytes
+                .checked_add(std::mem::size_of::<OutputColumnContractV2>())?
+                .checked_add(column.name().len())?;
+            match column.origin() {
+                OutputColumnOriginV2::SourceField {
+                    source: origin,
+                    field_name,
+                    ..
+                } if origin == source => bytes
+                    .checked_add(source_bytes)?
+                    .checked_add(field_name.len()),
+                OutputColumnOriginV2::Expression(_) => Some(bytes),
+                _ => None,
+            }
+        })
+    }
+
     /// Construct an output proof; repeated partition/order keys are rejected.
     pub(crate) fn try_new(
         row: RecordTypeV1,
@@ -281,12 +334,16 @@ impl RelationOutputContractV2 {
         ordering: Vec<OrderKeyContractV2>,
         effects: ExpressionEffectsV2,
     ) -> Result<Self, &'static str> {
-        let partitions: BTreeSet<_> = partition_keys.iter().copied().collect();
-        let orders: BTreeSet<_> = ordering
-            .iter()
-            .map(OrderKeyContractV2::expression)
-            .collect();
-        if partitions.len() != partition_keys.len() || orders.len() != ordering.len() {
+        if (partition_keys.len() > 1
+            && partition_keys.iter().collect::<BTreeSet<_>>().len() != partition_keys.len())
+            || (ordering.len() > 1
+                && ordering
+                    .iter()
+                    .map(OrderKeyContractV2::expression)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    != ordering.len())
+        {
             return Err("duplicate partition or order key");
         }
         if !columns_aligned_with_row(&row, &columns) {

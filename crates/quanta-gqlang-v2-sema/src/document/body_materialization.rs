@@ -12,8 +12,8 @@ use quanta_gqlang_v2_modules::{
     DocumentTopologyRequestErrorV3,
 };
 
-#[path = "body_materialization/grouped.rs"]
-mod grouped;
+#[path = "body_materialization/bounded_unary.rs"]
+mod bounded_unary;
 
 struct ScalarBodyBuffersV3 {
     expressions: Vec<(SourceQualifiedNodeIdV2, TypedExprV2)>,
@@ -782,8 +782,24 @@ pub fn materialize_source_inline_view_with_request_owner_v3<'authority>(
         }
         _ => return Err(SourceBodyMaterializationRequestErrorV3::UnsupportedShape),
     };
-    if assets.is_empty() && quanta_gqlang_v2_hir::GroupedFilesQueryV3::read_v3(query).is_some() {
-        return grouped::materialize_grouped_files_v3(typed, topology, root, source);
+    if assets.is_empty() {
+        let layout = quanta_gqlang_v2_hir::GroupedFilesQueryV3::read_v3(query)
+            .map(|input| (input.projections.len(), input.source))
+            .or_else(|| {
+                quanta_gqlang_v2_hir::OrderedHostFilterQueryV3::read_v3(query)
+                    .map(|input| (input.projections.len(), input.source))
+            });
+        if let Some((width, scan)) = layout {
+            let host = authority
+                .relations()
+                .get(&scan.name)
+                .ok_or(SourceBodyMaterializationRequestErrorV3::UnsupportedShape)?;
+            let scan_bytes = bounded_unary::scan_materialization_bytes_v3(host)
+                .ok_or(SourceBodyMaterializationRequestErrorV3::DemandOverflow)?;
+            return bounded_unary::materialize_bounded_unary_v3(
+                typed, topology, root, source, width, scan_bytes,
+            );
+        }
     }
     let quanta_gqlang_v2_hir::RelationExprKindV1::Project(project) = &query.body.kind else {
         return Err(SourceBodyMaterializationRequestErrorV3::UnsupportedShape);

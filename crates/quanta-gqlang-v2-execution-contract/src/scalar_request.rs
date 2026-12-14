@@ -11,8 +11,8 @@ use quanta_gqlang_v2_sema::{
 };
 
 pub(crate) mod bounded;
-#[path = "scalar_request/grouped.rs"]
-pub(crate) mod grouped;
+#[path = "scalar_request/bounded_unary.rs"]
+pub(crate) mod bounded_unary;
 
 impl ExecutionItemV3 {
     pub(crate) fn new_scalar_relation_v3(

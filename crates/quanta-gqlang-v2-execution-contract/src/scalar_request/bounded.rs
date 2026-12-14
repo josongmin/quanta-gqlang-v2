@@ -68,7 +68,7 @@ fn payload_bytes(expr: &TypedExprV2) -> Option<usize> {
                 .try_fold(slots.checked_add(name_bytes)?, |total, field| {
                     total
                         .checked_add(field.name().len())?
-                        .checked_add(plain_value_bytes(field.value_type())?)
+                        .checked_add(super::field_type_bytes(field.value_type(), true).ok()?)
                 })
         }
         TypedExprShapeV2::Path { segments, .. } => {
@@ -85,6 +85,9 @@ fn payload_bytes(expr: &TypedExprV2) -> Option<usize> {
                 _ => 0,
             };
             plain_value_bytes(value)?.checked_add(bytes)
+        }
+        TypedExprShapeV2::Compare { operator, .. } | TypedExprShapeV2::And { operator, .. } => {
+            plain_value_bytes(value)?.checked_add(operator.symbol()?.len())
         }
         TypedExprShapeV2::Call {
             target: ResolvedCallTargetV2::Builtin(id),
@@ -233,22 +236,23 @@ pub(crate) fn expression(
                 },
             )
         }
-        TypedExprShapeV2::Compare { operator, lhs, rhs } => {
-            let symbol = operator
-                .symbol()
-                .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
+        TypedExprShapeV2::Compare { operator, lhs, rhs }
+        | TypedExprShapeV2::And { operator, lhs, rhs } => {
             let operator = crate::ExecutionOperatorV3 {
-                symbol: string(symbol)?,
+                symbol: string(
+                    operator
+                        .symbol()
+                        .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?,
+                )?,
                 overload_id: operator.raw(),
             };
-            (
-                scalar_value(value)?,
-                ExecutionExpressionShapeV3::Compare {
-                    operator,
-                    lhs: *lhs,
-                    rhs: *rhs,
-                },
-            )
+            let (lhs, rhs) = (*lhs, *rhs);
+            let shape = if matches!(expr.shape(), TypedExprShapeV2::And { .. }) {
+                ExecutionExpressionShapeV3::And { operator, lhs, rhs }
+            } else {
+                ExecutionExpressionShapeV3::Compare { operator, lhs, rhs }
+            };
+            (scalar_value(value)?, shape)
         }
         TypedExprShapeV2::Unary { .. }
         | TypedExprShapeV2::Binary { .. }
@@ -257,7 +261,6 @@ pub(crate) fn expression(
         | TypedExprShapeV2::Record(_)
         | TypedExprShapeV2::List(_)
         | TypedExprShapeV2::BoolValue { .. }
-        | TypedExprShapeV2::And { .. }
         | TypedExprShapeV2::Or { .. }
         | TypedExprShapeV2::Not { .. }
         | TypedExprShapeV2::LogicalQuantifier { .. }

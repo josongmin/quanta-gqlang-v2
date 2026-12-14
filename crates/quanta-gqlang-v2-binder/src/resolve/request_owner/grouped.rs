@@ -74,11 +74,11 @@ fn demand(input: &GroupedFilesQueryV3<'_>) -> Result<(usize, usize, usize), Erro
     Ok((references, candidates, bytes))
 }
 
-fn name_bytes(name: &str, copies: usize) -> Result<usize, Error> {
+pub(super) fn name_bytes(name: &str, copies: usize) -> Result<usize, Error> {
     name.len().checked_mul(copies).ok_or(Error::DemandOverflow)
 }
 
-fn slots<T>(count: usize) -> Result<Vec<T>, Error> {
+pub(super) fn slots<T>(count: usize) -> Result<Vec<T>, Error> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(count)
@@ -101,7 +101,7 @@ fn name_copy(name: &str) -> Result<String, Error> {
     Ok(value)
 }
 
-fn binding(
+pub(super) fn binding(
     name: &str,
     span: SpanV1,
     node: HirNodeIdV1,
@@ -121,7 +121,7 @@ fn copy_binding(value: &BindingV1) -> Result<BindingV1, Error> {
     binding(&value.name, value.span, node, ordinal)
 }
 
-fn record_local(
+pub(super) fn record_local(
     resolutions: &mut Vec<ResolutionV1>,
     reference: &ValueExprHirV1,
     binding: &BindingV1,
@@ -135,7 +135,7 @@ fn record_local(
     Ok(())
 }
 
-fn copy_frame(input: &[BindingV1]) -> Result<Vec<BindingV1>, Error> {
+pub(super) fn copy_frame(input: &[BindingV1]) -> Result<Vec<BindingV1>, Error> {
     let mut frame = slots(input.len())?;
     for value in input {
         frame.push(copy_binding(value)?);

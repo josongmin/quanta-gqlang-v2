@@ -415,6 +415,9 @@ mod request_body_tests;
 #[path = "v3_compiled_document_assembly/scalar_request_tests.rs"]
 mod scalar_request_tests;
 
+#[path = "v3_compiled_document_assembly/ordered_host_filter_request_tests.rs"]
+mod ordered_host_filter_request_tests;
+
 #[path = "v3_compiled_document_assembly/filter_request_tests.rs"]
 mod filter_request_tests;
 

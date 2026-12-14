@@ -980,13 +980,7 @@ fn closed_scalar_binary_entries() -> Vec<(String, BinaryOverloadV1)> {
             ValueTypeV1::int(),
             duration(),
         ),
-        b(
-            115,
-            OperatorSemanticKindV2::And,
-            ValueTypeV1::bool(),
-            ValueTypeV1::bool(),
-            ValueTypeV1::bool(),
-        ),
+        ("and".to_owned(), bool_and_overload_v3()),
         b(
             116,
             OperatorSemanticKindV2::Or,
@@ -1044,7 +1038,7 @@ const EQUALITY_SCALARS: [crate::ScalarTyV1; 13] = [
     crate::ScalarTyV1::ProofTree,
 ];
 
-fn comparison_entry(
+fn boolean_result_entry(
     kind: OperatorSemanticKindV2,
     raw_id: u32,
     operand: ValueTypeV1,
@@ -1059,12 +1053,16 @@ fn comparison_entry(
     }
 }
 
+pub(crate) fn bool_and_overload_v3() -> BinaryOverloadV1 {
+    boolean_result_entry(OperatorSemanticKindV2::And, 115, ValueTypeV1::bool())
+}
+
 fn append_comparison_entries(binary: &mut Vec<(String, BinaryOverloadV1)>) {
     for (kind, base) in ORDERED_COMPARISONS {
         for (scalar, ordinal) in ORDERED_SCALARS.iter().cloned().zip(0_u32..) {
             binary.push((
                 kind.symbol().to_owned(),
-                comparison_entry(kind, base + ordinal, ValueTypeV1::scalar(scalar)),
+                boolean_result_entry(kind, base + ordinal, ValueTypeV1::scalar(scalar)),
             ));
         }
     }
@@ -1075,7 +1073,7 @@ fn append_equality_entries(binary: &mut Vec<(String, BinaryOverloadV1)>) {
         for (kind, base) in EQUALITY_COMPARISONS {
             binary.push((
                 kind.symbol().to_owned(),
-                comparison_entry(kind, base + ordinal, ValueTypeV1::scalar(scalar.clone())),
+                boolean_result_entry(kind, base + ordinal, ValueTypeV1::scalar(scalar.clone())),
             ));
         }
     }
@@ -1098,7 +1096,7 @@ pub(crate) fn scalar_comparison_overload_v3(
                 .iter()
                 .zip(0_u32..)
                 .find(|(candidate, _)| *candidate == scalar)?;
-            return Some(comparison_entry(kind, base + ordinal, lhs.clone()));
+            return Some(boolean_result_entry(kind, base + ordinal, lhs.clone()));
         }
     }
     for (kind, base) in EQUALITY_COMPARISONS {
@@ -1107,7 +1105,7 @@ pub(crate) fn scalar_comparison_overload_v3(
                 .iter()
                 .zip(0_u32..)
                 .find(|(candidate, _)| *candidate == scalar)?;
-            return Some(comparison_entry(kind, base + ordinal, lhs.clone()));
+            return Some(boolean_result_entry(kind, base + ordinal, lhs.clone()));
         }
     }
     None

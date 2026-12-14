@@ -20,6 +20,9 @@ mod composition;
 #[path = "request_owner/grouped.rs"]
 mod grouped;
 
+#[path = "request_owner/ordered_host_filter.rs"]
+mod ordered_host_filter;
+
 struct RequestProjectDemandV3 {
     width: usize,
     output_names: usize,
@@ -359,6 +362,11 @@ impl<G: ModuleGraphViewV1> Binder<G> {
             if let Some(grouped) = quanta_gqlang_v2_hir::GroupedFilesQueryV3::read_v3(query) {
                 return self
                     .resolve_grouped_files_with_request_owner_v3(grouped, root, source_id, source);
+            }
+        }
+        if let [ProgramItemHirV1::Query(query)] = document.items.as_slice() {
+            if let Some(input) = quanta_gqlang_v2_hir::OrderedHostFilterQueryV3::read_v3(query) {
+                return self.resolve_ordered_host_filter_v3(input, root, source_id, source);
             }
         }
         let demand = self.request_resolution_demand_v3(checked)?;

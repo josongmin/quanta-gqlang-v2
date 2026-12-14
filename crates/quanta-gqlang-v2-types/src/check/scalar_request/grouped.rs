@@ -245,7 +245,7 @@ impl ExpressionTypeKernelV2 {
     }
 }
 
-fn record_field(
+pub(super) fn record_field(
     extended: &ExtendedSourceRegistryViewV2,
     source_id: SourceIdV2,
     name: &str,
@@ -259,7 +259,7 @@ fn record_field(
     RecordFieldTypeV1::try_new(name, value_type.clone(), location).map_err(InnerError::Diagnostic)
 }
 
-fn row(fields: Vec<RecordFieldTypeV1>) -> Result<RecordTypeV1, InnerError> {
+pub(super) fn row(fields: Vec<RecordFieldTypeV1>) -> Result<RecordTypeV1, InnerError> {
     RecordTypeV1::try_new_scalar_request_v3(fields).map_err(|error| match error {
         ScalarRecordErrorV3::Storage => InnerError::Storage,
         ScalarRecordErrorV3::Diagnostic(diagnostic) => InnerError::Diagnostic(diagnostic),
