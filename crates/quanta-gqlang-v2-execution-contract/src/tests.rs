@@ -1837,6 +1837,47 @@ fn authored_projector_facts(source: &str) -> SemanticDocumentV2 {
 }
 
 #[test]
+fn bounded_grouped_schema_preserves_order_partition_and_string_sequence() {
+    let document = authored_projector_facts(
+        "from records r | group by r.id | project id, array(\"x\") as names | order by id desc | limit 1",
+    );
+    let (_, quanta_gqlang_v2_sema::SemanticItemV2::Relation(relation)) =
+        document.items().next().expect("typed grouped query")
+    else {
+        panic!("expected a typed relation");
+    };
+    let output = relation.output();
+    let demand =
+        scalar_request::bounded::schema_projection_bytes(output).expect("grouped schema demand");
+    let expected_bytes = 4 * std::mem::size_of::<ExecutionFieldV3>()
+        + 2 * std::mem::size_of::<SourceQualifiedNodeIdV2>()
+        + 2 * std::mem::size_of::<ExecutionOrderKeyV3>()
+        + std::mem::size_of::<ExecutionValueTypeV3>()
+        + "id".len()
+        + "names".len();
+    assert_eq!(demand, expected_bytes);
+
+    let projected = scalar_request::bounded::schema(output).expect("bounded grouped schema");
+    assert_eq!(projected, projection::project_schema(output));
+    assert_eq!(projected.partition_keys().len(), 1);
+    let [order] = projected.order() else {
+        panic!("expected one retained order key");
+    };
+    assert_eq!(order.direction(), ExecutionSortDirectionV3::Desc);
+    let [key, names] = projected.fields() else {
+        panic!("expected two output fields");
+    };
+    assert_eq!(key.name(), "id");
+    assert_eq!(
+        names.value_type(),
+        &ExecutionValueTypeV3::Collection {
+            element: Box::new(ExecutionValueTypeV3::Scalar(ExecutionScalarTypeV3::String)),
+            cardinality: ExecutionCardinalityV3::Sequence,
+        },
+    );
+}
+
+#[test]
 fn quantified_shape_retains_kind_binder_identities_and_body() {
     use quanta_gqlang_v2_sema::{ResolvedBindingKindV2, ResolvedValueBindingV2};
     // Logical quantifiers are currently rule-only, and source rule members

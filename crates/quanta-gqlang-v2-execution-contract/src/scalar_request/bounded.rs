@@ -1,14 +1,15 @@
 //! Fallible, capacity-checked births for the finite scalar request projection.
 
-use super::ScalarProjectionFailureV3;
+use super::{boxed_slots_peak, ScalarProjectionFailureV3};
 use crate::{
     project_cardinality, project_value_type, ExecutionBindingV3, ExecutionExpressionShapeV3,
-    ExecutionExpressionV3, ExecutionFieldV3, ExecutionRecordFieldV3, ExecutionSchemaV3,
-    ExecutionSourceV3, ExecutionValueTypeV3,
+    ExecutionExpressionV3, ExecutionFieldV3, ExecutionOrderKeyV3, ExecutionRecordFieldV3,
+    ExecutionSchemaV3, ExecutionSourceV3, ExecutionValueTypeV3,
 };
 use quanta_gqlang_v2_sema::{
-    ExpressionTypeStateV2, RelationOutputContractV2, ResolvedRelationSourceKindV2,
-    ResolvedValueBindingV2, TypedExprShapeV2, TypedExprV2, ValueTypeV1,
+    CardinalityV1, ExpressionTypeStateV2, RelationOutputContractV2, ResolvedRelationSourceKindV2,
+    ResolvedValueBindingV2, ScalarTyV1, SourceQualifiedNodeIdV2, TypedExprShapeV2, TypedExprV2,
+    ValueTypeV1,
 };
 
 /// The demand charges `count` slots. Reject an allocator's larger capacity
@@ -118,24 +119,69 @@ pub(super) fn expression(
     })
 }
 
+fn schema_value_bytes(value: &ValueTypeV1) -> Option<usize> {
+    if value.as_type().as_scalar().is_some() || value.is_null() {
+        return Some(0);
+    }
+    let collection = value.as_collection()?;
+    (collection.cardinality() == CardinalityV1::Sequence
+        && collection.element().as_type().as_scalar() == Some(&ScalarTyV1::String))
+    .then_some(std::mem::size_of::<ExecutionValueTypeV3>())
+}
+
+fn schema_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3> {
+    // Only scalar, null and a flat string sequence reach the shared type
+    // projector. The latter's single element Box is covered by the schema demand.
+    schema_value_bytes(value).ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
+    Ok(project_value_type(value))
+}
+
+pub(crate) fn schema_projection_bytes(output: &RelationOutputContractV2) -> Option<usize> {
+    let fields = output.row().fields();
+    let slots = boxed_slots_peak::<ExecutionFieldV3>(fields.len())?
+        .checked_add(boxed_slots_peak::<SourceQualifiedNodeIdV2>(
+            output.partition_keys().len(),
+        )?)?
+        .checked_add(boxed_slots_peak::<ExecutionOrderKeyV3>(
+            output.ordering().len(),
+        )?)?;
+    let fields_and_slots = fields.iter().try_fold(slots, |total, field| {
+        total
+            .checked_add(field.name().len())?
+            .checked_add(schema_value_bytes(field.value_type())?)
+    })?;
+    output
+        .ordering()
+        .iter()
+        .try_fold(fields_and_slots, |total, key| {
+            total.checked_add(schema_value_bytes(key.value_type())?)
+        })
+}
+
 pub(crate) fn schema(
     output: &RelationOutputContractV2,
 ) -> Result<ExecutionSchemaV3, ScalarProjectionFailureV3> {
-    if !output.partition_keys().is_empty() || !output.ordering().is_empty() {
-        return Err(ScalarProjectionFailureV3::UnsupportedShape);
-    }
     let mut fields = slots::<ExecutionFieldV3>(output.row().fields().len())?;
     for field in output.row().fields() {
         fields.push(ExecutionFieldV3 {
             name: string(field.name())?,
-            value_type: scalar_value(field.value_type())?,
+            value_type: schema_value(field.value_type())?,
         });
+    }
+    let mut partition_keys = slots::<SourceQualifiedNodeIdV2>(output.partition_keys().len())?;
+    partition_keys.extend_from_slice(output.partition_keys());
+    let mut order = slots::<ExecutionOrderKeyV3>(output.ordering().len())?;
+    for key in output.ordering() {
+        order.push(crate::projection::project_order_key_with_value_v3(
+            key,
+            schema_value(key.value_type())?,
+        ));
     }
     Ok(ExecutionSchemaV3 {
         fields: fields.into_boxed_slice(),
         cardinality: project_cardinality(output.cardinality()),
-        partition_keys: Box::new([]),
-        order: Box::new([]),
+        partition_keys: partition_keys.into_boxed_slice(),
+        order: order.into_boxed_slice(),
     })
 }
 

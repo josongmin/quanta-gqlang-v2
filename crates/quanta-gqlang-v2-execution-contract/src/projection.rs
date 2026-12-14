@@ -796,12 +796,7 @@ pub(super) fn project_schema(output: &RelationOutputContractV2) -> ExecutionSche
     let order = output
         .ordering()
         .iter()
-        .map(|key| ExecutionOrderKeyV3 {
-            expression: key.expression(),
-            direction: project_sort_direction(key.direction()),
-            null_order: project_null_order(key.null_order()),
-            value_type: project_value_type(key.value_type()),
-        })
+        .map(|key| project_order_key_with_value_v3(key, project_value_type(key.value_type())))
         .collect::<Vec<_>>()
         .into_boxed_slice();
     ExecutionSchemaV3 {
@@ -809,6 +804,18 @@ pub(super) fn project_schema(output: &RelationOutputContractV2) -> ExecutionSche
         cardinality,
         partition_keys: output.partition_keys().to_vec().into_boxed_slice(),
         order,
+    }
+}
+
+pub(super) fn project_order_key_with_value_v3(
+    key: &quanta_gqlang_v2_sema::OrderKeyContractV2,
+    value_type: ExecutionValueTypeV3,
+) -> ExecutionOrderKeyV3 {
+    ExecutionOrderKeyV3 {
+        expression: key.expression(),
+        direction: project_sort_direction(key.direction()),
+        null_order: project_null_order(key.null_order()),
+        value_type,
     }
 }
 

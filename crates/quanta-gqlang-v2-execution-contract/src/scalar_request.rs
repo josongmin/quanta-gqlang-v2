@@ -2,8 +2,7 @@
 
 use super::{
     project_scalar_plan, ExecutionCompositionBindingV3, ExecutionExpressionV3, ExecutionFamilyV3,
-    ExecutionFieldV3, ExecutionItemV3, ExecutionRecordFieldV3, ExecutionRelationV3,
-    ExecutionRelationalOperatorV3,
+    ExecutionItemV3, ExecutionRecordFieldV3, ExecutionRelationV3, ExecutionRelationalOperatorV3,
 };
 use quanta_gqlang_v2_sema::{
     ExpressionTypeStateV2, ResolvedScanSourceV2, ScalarSourceProjectReadV3,
@@ -46,18 +45,6 @@ fn boxed_slots_peak<T>(count: usize) -> Option<usize> {
     count.checked_mul(std::mem::size_of::<T>())?.checked_mul(2)
 }
 
-fn scalar_field_bytes(output: &quanta_gqlang_v2_sema::RelationOutputContractV2) -> Option<usize> {
-    let fields = output.row().fields();
-    let slots = boxed_slots_peak::<ExecutionFieldV3>(fields.len())?;
-    fields.iter().try_fold(slots, |total, field| {
-        let value = field.value_type();
-        if value.as_type().as_scalar().is_none() && !value.is_null() {
-            return None;
-        }
-        total.checked_add(field.name().len())
-    })
-}
-
 /// Validate every supported expression and count its first projection birth.
 /// This read walk allocates nothing and uses only the retained semantic map.
 pub fn scalar_relation_projection_demand_v3(
@@ -94,8 +81,8 @@ pub fn scalar_relation_projection_demand_v3(
     if projection_count == 0 || project.row().fields().len() != projection_count {
         return Err(ScalarProjectionFailureV3::UnsupportedShape);
     }
-    let mut bytes = scalar_field_bytes(scan)
-        .and_then(|scan_bytes| scalar_field_bytes(project)?.checked_add(scan_bytes))
+    let mut bytes = bounded::schema_projection_bytes(scan)
+        .and_then(|scan_bytes| bounded::schema_projection_bytes(project)?.checked_add(scan_bytes))
         .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
     let id_count = projection_count
         .checked_mul(2)
@@ -199,7 +186,7 @@ pub fn onelet_composition_projection_demand_v3(
         .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
     let producer = scalar_relation_projection_demand_v3(&reads[0])?;
     let body = scalar_relation_projection_demand_v3(&reads[1])?;
-    let schema = scalar_field_bytes(reads[0].project_output_v3())
+    let schema = bounded::schema_projection_bytes(reads[0].project_output_v3())
         .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
     let bindings = boxed_slots_peak::<ExecutionCompositionBindingV3>(1)
         .ok_or(ScalarProjectionFailureV3::DemandOverflow)?;
