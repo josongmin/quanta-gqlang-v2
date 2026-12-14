@@ -21,6 +21,27 @@ use quanta_gqlang_v2_sema::{
 };
 use quanta_gqlang_v2_types::{CardinalityV1, ExpressionEffectsV2};
 
+const SCALAR: &[AlgebraFamilyV2] = &[AlgebraFamilyV2::Project, AlgebraFamilyV2::Scan];
+const FILTERED: &[AlgebraFamilyV2] = &[
+    AlgebraFamilyV2::Project,
+    AlgebraFamilyV2::Filter,
+    AlgebraFamilyV2::Scan,
+];
+const GROUPED: &[AlgebraFamilyV2] = &[
+    AlgebraFamilyV2::Limit,
+    AlgebraFamilyV2::Sort,
+    AlgebraFamilyV2::Aggregate,
+    AlgebraFamilyV2::Group,
+    AlgebraFamilyV2::Scan,
+];
+const ORDERED_FILTER: &[AlgebraFamilyV2] = &[
+    AlgebraFamilyV2::Limit,
+    AlgebraFamilyV2::Sort,
+    AlgebraFamilyV2::Project,
+    AlgebraFamilyV2::Filter,
+    AlgebraFamilyV2::Scan,
+];
+
 /// The original Algebra owner and a fixed-size relational classification move
 /// together. No BTree capability set or family Vec is cloned merely to publish
 /// the finite Project(Scan) observations.
@@ -31,7 +52,7 @@ pub struct AdmittedScalarPlanV3<'authority> {
     effects: EffectSummaryV2,
     policy: PlanPolicyV2,
     root_location: CheckedLocatedSpanV2,
-    has_filter: bool,
+    explain_families: &'static [AlgebraFamilyV2],
 }
 
 /// The Composition policy retains its exact same-request Binder binding in
@@ -158,17 +179,9 @@ impl AdmittedSourcePlanV3<'_> {
 
     #[must_use]
     pub const fn explain_families_v3(&self) -> &'static [AlgebraFamilyV2] {
-        const SCALAR: &[AlgebraFamilyV2] = &[AlgebraFamilyV2::Project, AlgebraFamilyV2::Scan];
-        const FILTERED: &[AlgebraFamilyV2] = &[
-            AlgebraFamilyV2::Project,
-            AlgebraFamilyV2::Filter,
-            AlgebraFamilyV2::Scan,
-        ];
         match self {
-            Self::Scalar(value) if value.has_filter => FILTERED,
-            Self::Scalar(_) => SCALAR,
-            // The canonical Composition plan is its body's plan. The LET
-            // producer is retained as authority, not appended to Explain.
+            Self::Scalar(value) => value.explain_families_v3(),
+            // Explain follows the Composition body; the LET producer retains authority.
             Self::OneLet(_) => SCALAR,
         }
     }
@@ -292,26 +305,12 @@ impl AdmittedScalarPlanV3<'_> {
 
     #[must_use]
     pub const fn explain_family_count_v3(&self) -> usize {
-        if self.has_filter {
-            3
-        } else {
-            2
-        }
+        self.explain_families_v3().len()
     }
 
     #[must_use]
     pub const fn explain_families_v3(&self) -> &'static [AlgebraFamilyV2] {
-        const SCALAR: &[AlgebraFamilyV2] = &[AlgebraFamilyV2::Project, AlgebraFamilyV2::Scan];
-        const FILTERED: &[AlgebraFamilyV2] = &[
-            AlgebraFamilyV2::Project,
-            AlgebraFamilyV2::Filter,
-            AlgebraFamilyV2::Scan,
-        ];
-        if self.has_filter {
-            FILTERED
-        } else {
-            SCALAR
-        }
+        self.explain_families
     }
 
     #[must_use]
@@ -421,7 +420,7 @@ pub fn plan_scalar_source_project_with_request_owner_v3<'authority>(
             effects: walk.effects,
             policy: facts.policy,
             root_location,
-            has_filter,
+            explain_families: if has_filter { ORDERED_FILTER } else { GROUPED },
         });
     }
     let (result, cost, effects, policy, root_location, has_filter) = {
@@ -465,7 +464,7 @@ pub fn plan_scalar_source_project_with_request_owner_v3<'authority>(
         effects,
         policy,
         root_location,
-        has_filter,
+        explain_families: if has_filter { FILTERED } else { SCALAR },
     })
 }
 

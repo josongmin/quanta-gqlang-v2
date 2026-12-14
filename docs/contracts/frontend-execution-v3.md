@@ -180,6 +180,18 @@ The ordinary semantic constructors and planner are reused after storage
 admission. These reservations cover logical payloads, with no whole-allocator
 claim.
 
+### Bounded ordered Host filter
+
+The request compiler also supports one bare query over an issued Host scan
+with a two-comparison conjunction, scalar path projection, one projected
+binding as the order key, and a final limit. The first comparison is a string
+equality and the second compares a different field to a same-typed scalar
+literal. The admitted tree is Limit(Sort(Project(Filter(Scan)))). The Filter
+retains the authored And expression and both resolved operator IDs. The Sort
+retains the Binder identity of the same Project output field. Each stage
+uses the original source owner and charges its own logical storage. The
+execution host validates the exact descriptor, scope, and runtime authority.
+
 ### Bounded scalar request entry
 
 `compile_scalar_source_with_request_owner_v3(SourceIdV2, &str,
