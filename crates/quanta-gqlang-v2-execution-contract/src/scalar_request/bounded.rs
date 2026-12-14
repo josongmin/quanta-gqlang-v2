@@ -3,8 +3,9 @@
 use super::{boxed_slots_peak, ScalarProjectionFailureV3};
 use crate::{
     project_cardinality, project_value_type, ExecutionBindingV3, ExecutionCallTargetV3,
-    ExecutionExpressionShapeV3, ExecutionExpressionV3, ExecutionFieldV3, ExecutionOrderKeyV3,
-    ExecutionRecordFieldV3, ExecutionSchemaV3, ExecutionSourceV3, ExecutionValueTypeV3,
+    ExecutionCardinalityV3, ExecutionExpressionShapeV3, ExecutionExpressionV3, ExecutionFieldV3,
+    ExecutionOrderKeyV3, ExecutionRecordFieldV3, ExecutionSchemaV3, ExecutionSourceV3,
+    ExecutionValueTypeV3,
 };
 use quanta_gqlang_v2_sema::{
     CardinalityV1, ExpressionTypeStateV2, RelationOutputContractV2, ResolvedCallTargetV2,
@@ -106,6 +107,46 @@ pub(crate) fn expression_projection_bytes(
     payload_bytes(expr).ok_or(ScalarProjectionFailureV3::UnsupportedShape)
 }
 
+/// A single admitted Box birth uses the same fallible, exact-capacity slot
+/// constructor as the surrounding execution DTO. The array conversion does
+/// not allocate another singleton.
+fn singleton(
+    value: ExecutionValueTypeV3,
+) -> Result<Box<[ExecutionValueTypeV3; 1]>, ScalarProjectionFailureV3> {
+    let mut values = slots::<ExecutionValueTypeV3>(1)?;
+    values.push(value);
+    values
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|_unexpected_width| ScalarProjectionFailureV3::UnsupportedShape)
+}
+
+fn scan_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3> {
+    if let Some(optional) = value.as_optional() {
+        if optional.inner().as_type().as_scalar()
+            != Some(&quanta_gqlang_v2_sema::ScalarTyV1::String)
+        {
+            return Err(ScalarProjectionFailureV3::UnsupportedShape);
+        }
+        return Ok(ExecutionValueTypeV3::Optional(singleton(scalar_value(
+            optional.inner(),
+        )?)?));
+    }
+    if let Some(collection) = value.as_collection() {
+        if collection.cardinality() != quanta_gqlang_v2_sema::CardinalityV1::Sequence
+            || collection.element().as_type().as_scalar()
+                != Some(&quanta_gqlang_v2_sema::ScalarTyV1::String)
+        {
+            return Err(ScalarProjectionFailureV3::UnsupportedShape);
+        }
+        return Ok(ExecutionValueTypeV3::Collection {
+            element: singleton(scalar_value(collection.element())?)?,
+            cardinality: ExecutionCardinalityV3::Sequence,
+        });
+    }
+    scalar_value(value)
+}
+
 fn record_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3> {
     let record = value
         .as_record()
@@ -114,7 +155,7 @@ fn record_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProje
     for field in record.fields() {
         fields.push(ExecutionRecordFieldV3 {
             name: string(field.name())?,
-            value_type: scalar_value(field.value_type())?,
+            value_type: scan_value(field.value_type())?,
         });
     }
     Ok(ExecutionValueTypeV3::Record(fields.into_boxed_slice()))
@@ -192,6 +233,23 @@ pub(crate) fn expression(
                 },
             )
         }
+        TypedExprShapeV2::Compare { operator, lhs, rhs } => {
+            let symbol = operator
+                .symbol()
+                .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
+            let operator = crate::ExecutionOperatorV3 {
+                symbol: string(symbol)?,
+                overload_id: operator.raw(),
+            };
+            (
+                scalar_value(value)?,
+                ExecutionExpressionShapeV3::Compare {
+                    operator,
+                    lhs: *lhs,
+                    rhs: *rhs,
+                },
+            )
+        }
         TypedExprShapeV2::Unary { .. }
         | TypedExprShapeV2::Binary { .. }
         | TypedExprShapeV2::Call { .. }
@@ -199,7 +257,6 @@ pub(crate) fn expression(
         | TypedExprShapeV2::Record(_)
         | TypedExprShapeV2::List(_)
         | TypedExprShapeV2::BoolValue { .. }
-        | TypedExprShapeV2::Compare { .. }
         | TypedExprShapeV2::And { .. }
         | TypedExprShapeV2::Or { .. }
         | TypedExprShapeV2::Not { .. }
@@ -220,16 +277,17 @@ fn schema_value_bytes(value: &ValueTypeV1) -> Option<usize> {
         return Some(0);
     }
     let collection = value.as_collection()?;
-    (collection.cardinality() == CardinalityV1::Sequence
-        && collection.element().as_type().as_scalar() == Some(&ScalarTyV1::String))
-    .then_some(std::mem::size_of::<ExecutionValueTypeV3>())
+    if collection.cardinality() != CardinalityV1::Sequence
+        || collection.element().as_type().as_scalar() != Some(&ScalarTyV1::String)
+    {
+        return None;
+    }
+    boxed_slots_peak::<ExecutionValueTypeV3>(1)
 }
 
 fn schema_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3> {
-    // Only scalar, null and a flat string sequence reach the shared type
-    // projector. The latter's single element Box is covered by the schema demand.
     schema_value_bytes(value).ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
-    Ok(project_value_type(value))
+    scan_value(value)
 }
 
 pub(crate) fn schema_projection_bytes(output: &RelationOutputContractV2) -> Option<usize> {
@@ -257,11 +315,40 @@ pub(crate) fn schema_projection_bytes(output: &RelationOutputContractV2) -> Opti
 pub(crate) fn schema(
     output: &RelationOutputContractV2,
 ) -> Result<ExecutionSchemaV3, ScalarProjectionFailureV3> {
+    unordered_schema(output, scalar_value)
+}
+
+pub(crate) fn scan_schema(
+    output: &RelationOutputContractV2,
+) -> Result<ExecutionSchemaV3, ScalarProjectionFailureV3> {
+    unordered_schema(output, scan_value)
+}
+
+fn unordered_schema(
+    output: &RelationOutputContractV2,
+    field_type: fn(&ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3>,
+) -> Result<ExecutionSchemaV3, ScalarProjectionFailureV3> {
+    if !output.partition_keys().is_empty() || !output.ordering().is_empty() {
+        return Err(ScalarProjectionFailureV3::UnsupportedShape);
+    }
+    project_schema(output, field_type)
+}
+
+pub(crate) fn grouped_schema(
+    output: &RelationOutputContractV2,
+) -> Result<ExecutionSchemaV3, ScalarProjectionFailureV3> {
+    project_schema(output, schema_value)
+}
+
+fn project_schema(
+    output: &RelationOutputContractV2,
+    field_type: fn(&ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProjectionFailureV3>,
+) -> Result<ExecutionSchemaV3, ScalarProjectionFailureV3> {
     let mut fields = slots::<ExecutionFieldV3>(output.row().fields().len())?;
     for field in output.row().fields() {
         fields.push(ExecutionFieldV3 {
             name: string(field.name())?,
-            value_type: schema_value(field.value_type())?,
+            value_type: field_type(field.value_type())?,
         });
     }
     let mut partition_keys = slots::<SourceQualifiedNodeIdV2>(output.partition_keys().len())?;

@@ -1065,7 +1065,7 @@ fn authored_count_distinct_and_string_array_seal_typed_aggregates_v3() {
             "names",
             "array",
             ExecutionValueTypeV3::Collection {
-                element: Box::new(ExecutionValueTypeV3::Scalar(ExecutionScalarTypeV3::String)),
+                element: Box::new([ExecutionValueTypeV3::Scalar(ExecutionScalarTypeV3::String)]),
                 cardinality: ExecutionCardinalityV3::Sequence,
             },
         ),

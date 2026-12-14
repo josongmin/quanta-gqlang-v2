@@ -114,7 +114,7 @@ fn project_operator_v3(
                 crate::projection::project_source_with_writer_v3(source, &mut bounded::string)
             })
             .transpose()?,
-        schema: bounded::schema(node.output())?,
+        schema: bounded::grouped_schema(node.output())?,
         predicates: Box::new([]),
         expressions: expressions.into_boxed_slice(),
         partition_input: partition_input.into_boxed_slice(),
