@@ -744,7 +744,7 @@ pub(super) fn lower_grouped_files_v3(
         table
             .binary_search_by_key(&key, |(id, _)| *id)
             .ok()
-            .map(|idx| &table[idx].1)
+            .and_then(|index| table.get(index).map(|(_, expression)| expression))
     };
     let mut results = Vec::with_capacity(1);
     for (stage, plan) in stages.into_iter().rev() {

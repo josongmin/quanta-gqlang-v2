@@ -1,6 +1,9 @@
 //! Immutable Binder observations with no ownership transfer.
 
-use super::{BindResultV1, BindingV1, HirNodeIdV1, ResolutionV1, ResolvedTargetV1, SpanV1};
+use super::{
+    BindResultV1, BindingV1, HirNodeIdV1, PartitionCandidateV1, ResolutionV1, ResolvedTargetV1,
+    SpanV1,
+};
 
 /// Borrowed Binder evidence for Type input collection. Implementations expose
 /// lookup results only; they do not issue source or request authority. A Type
@@ -16,6 +19,10 @@ pub trait BinderEvidenceReaderV3 {
     ) -> Option<&ResolvedTargetV1>;
     fn relation_output(&self, relation: HirNodeIdV1) -> Option<&[BindingV1]>;
     fn partition_input(&self, group: HirNodeIdV1) -> Option<&[BindingV1]>;
+    /// No result grants authority until ownership and overload are checked.
+    fn partition_candidate(&self, _reference: HirNodeIdV1) -> Option<&PartitionCandidateV1> {
+        None
+    }
     fn composition_binding(&self, owner: HirNodeIdV1, ordinal: usize) -> Option<&BindingV1>;
     fn has_capture_set(&self, relation_exists: HirNodeIdV1) -> bool;
     fn capture_edges(&self, relation_exists: HirNodeIdV1) -> &[(HirNodeIdV1, HirNodeIdV1, usize)];
@@ -46,6 +53,10 @@ impl BinderEvidenceReaderV3 for BindResultV1 {
 
     fn partition_input(&self, group: HirNodeIdV1) -> Option<&[BindingV1]> {
         BindResultV1::partition_input(self, group)
+    }
+
+    fn partition_candidate(&self, reference: HirNodeIdV1) -> Option<&PartitionCandidateV1> {
+        BindResultV1::partition_candidate(self, reference)
     }
 
     fn composition_binding(&self, owner: HirNodeIdV1, ordinal: usize) -> Option<&BindingV1> {

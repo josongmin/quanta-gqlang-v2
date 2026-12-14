@@ -3,9 +3,9 @@
 use super::{
     reserve_scalar_body_vec_v3, AdmittedSourceBodyMaterializationDiagnosticV3,
     AdmittedSourceBodyTypesV3, AdmittedSourceInlineViewBodyV3, AdmittedSourceViewTopologyV3,
-    FrontendRequestMaterializationRootV3, ProgramItemHirV1, SemanticStepCounterV2,
-    SourceBodyMaterializationRequestErrorV3 as Error, TypedExprV2, TypedRelationExprV2,
-    TypedRelationV2,
+    ExpressionEffectsV2, FrontendRequestMaterializationRootV3, ProgramItemHirV1,
+    SemanticStepCounterV2, SourceBodyMaterializationRequestErrorV3 as Error, TypedExprV2,
+    TypedRelationExprV2, TypedRelationV2,
 };
 use crate::document::{
     document_failure, location, materialize_relation, ViewMaterializationInputsV2,
@@ -40,7 +40,7 @@ pub(super) fn materialize_grouped_files_v3<'authority>(
     let field_bytes = size_of::<crate::OutputColumnContractV2>()
         + size_of::<quanta_gqlang_v2_types::RecordFieldTypeV1>()
         + size_of::<crate::SourceQualifiedNodeIdV2>()
-        + size_of::<crate::ExpressionEffectsV2>();
+        + size_of::<ExpressionEffectsV2>();
     let expression_bytes = size_of::<TypedExprV2>()
         + size_of::<crate::TypedPathSegmentV2>()
         + size_of::<crate::TypedCallArgumentV2>()

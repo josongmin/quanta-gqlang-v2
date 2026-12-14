@@ -290,6 +290,19 @@ impl BindResultV1 {
         PartitionCandidatesIterV1::Legacy(self.partition_candidates.values())
     }
 
+    /// Return the tentative partition proof for an exact source reference.
+    #[must_use]
+    pub fn partition_candidate(&self, reference: HirNodeIdV1) -> Option<&PartitionCandidateV1> {
+        if self.request_partition_input.is_some() {
+            let index = self
+                .request_partition_candidates
+                .binary_search_by_key(&reference, PartitionCandidateV1::reference)
+                .ok()?;
+            return self.request_partition_candidates.get(index);
+        }
+        self.partition_candidates.get(&reference)
+    }
+
     /// Whether the relational-EXISTS node was visited and therefore owns an
     /// explicit capture set (which may be empty).
     #[must_use]

@@ -203,6 +203,67 @@ fn scalar_source_project_shape_v3<'a>(
     Ok((query, bytes))
 }
 
+fn validate_grouped_files_binder_v3(
+    session: &ResolvingDocumentSessionV3<'_>,
+    grouped: &quanta_gqlang_v2_hir::GroupedFilesQueryV3<'_>,
+    reader: &dyn BinderEvidenceReaderV3,
+) -> Result<(), SourceBodyTypesRequestErrorV3> {
+    use quanta_gqlang_v2_hir::GroupedFilesProjectionV3;
+
+    let unsupported = || SourceBodyTypesRequestErrorV3::UnsupportedShape;
+    let [partition] = reader
+        .partition_input(grouped.grouped.id)
+        .ok_or_else(unsupported)?
+    else {
+        return Err(unsupported());
+    };
+    let [scan] = reader
+        .relation_output(grouped.scan.id)
+        .ok_or_else(unsupported)?
+    else {
+        return Err(unsupported());
+    };
+    if scan != partition
+        || scan.identity() != (grouped.scan.id, 0)
+        || scan.kind != BinderKindV1::Alias
+        || scan.name != grouped.source_alias.name
+    {
+        return Err(unsupported());
+    }
+    for item in grouped.projections {
+        let projection = grouped.projection_v3(item).ok_or_else(unsupported)?;
+        if let GroupedFilesProjectionV3::Call {
+            call,
+            partition_base,
+            ..
+        } = projection
+        {
+            if session
+                .validator
+                .has_current_catalog_spelling_v3(&call.callee.name)
+            {
+                return Err(unsupported());
+            }
+            if let Some(base) = partition_base {
+                let candidate = reader
+                    .partition_candidate(base.id)
+                    .ok_or_else(unsupported)?;
+                if candidate.reference() != base.id
+                    || candidate.span() != base.span
+                    || candidate.group() != grouped.grouped.id
+                    || candidate.binding() != partition
+                    || candidate.call_stack() != [item.value.id]
+                    || !matches!(reader.target_of_use(base.id, base.span, &scan.name),
+                        Some(ResolvedTargetV1::Local(target)) if target == partition)
+                {
+                    return Err(unsupported());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Produce actual Types facts from the sealed Binder owner. This first source
 /// family is deliberately finite: one bare Query or inline View over an authored
 /// host Source -> Project of scalar one-segment paths. Other families stop before
@@ -261,6 +322,7 @@ pub fn type_source_inline_view_with_request_owner_v3<'authority>(
         {
             return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
         }
+        validate_grouped_files_binder_v3(session, &grouped, bound.evidence_v3())?;
         let bytes = quanta_gqlang_v2_types::grouped_files_type_storage_upper_v3(&grouped)
             .ok_or(SourceBodyTypesRequestErrorV3::DemandOverflow)?;
         let storage = root

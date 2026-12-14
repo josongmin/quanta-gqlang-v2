@@ -122,7 +122,7 @@ impl ExpressionTypeKernelV2 {
             .field(&input.group_field.name)
             .ok_or(InnerError::UnsupportedShape)?;
         let path_type = path.value_type();
-        if path_type != &ValueTypeV1::scalar(crate::ScalarTyV1::RepoPath) {
+        if path_type.as_type().as_scalar() != Some(&crate::ScalarTyV1::RepoPath) {
             return Err(InnerError::UnsupportedShape);
         }
         let base_type =

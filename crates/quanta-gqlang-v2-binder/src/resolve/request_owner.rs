@@ -72,6 +72,10 @@ impl BinderEvidenceReaderV3 for AdmittedBinderResolutionV3 {
         self.bound.partition_input(group)
     }
 
+    fn partition_candidate(&self, reference: HirNodeIdV1) -> Option<&super::PartitionCandidateV1> {
+        self.bound.partition_candidate(reference)
+    }
+
     fn composition_binding(&self, owner: HirNodeIdV1, ordinal: usize) -> Option<&BindingV1> {
         self.bound.composition_binding(owner, ordinal)
     }
