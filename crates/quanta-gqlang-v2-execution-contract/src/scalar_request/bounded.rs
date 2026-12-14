@@ -26,7 +26,7 @@ pub(crate) fn slots<T>(count: usize) -> Result<Vec<T>, ScalarProjectionFailureV3
     Ok(values)
 }
 
-fn string(value: &str) -> Result<String, ScalarProjectionFailureV3> {
+pub(super) fn string(value: &str) -> Result<String, ScalarProjectionFailureV3> {
     let mut copied = String::new();
     copied
         .try_reserve_exact(value.len())
@@ -120,7 +120,7 @@ fn record_value(value: &ValueTypeV1) -> Result<ExecutionValueTypeV3, ScalarProje
     Ok(ExecutionValueTypeV3::Record(fields.into_boxed_slice()))
 }
 
-fn binding(
+pub(super) fn binding(
     value: &ResolvedValueBindingV2,
 ) -> Result<ExecutionBindingV3, ScalarProjectionFailureV3> {
     Ok(ExecutionBindingV3 {

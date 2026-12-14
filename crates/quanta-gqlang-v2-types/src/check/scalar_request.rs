@@ -20,6 +20,10 @@ pub use composition::{
     check_one_let_composition_with_request_owner_v3, one_let_composition_type_storage_upper_v3,
 };
 
+#[path = "scalar_request/grouped.rs"]
+mod grouped;
+pub use grouped::{check_grouped_files_with_request_owner_v3, grouped_files_type_storage_upper_v3};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ScalarProjectionRequestErrorV3 {
     UnsupportedShape,

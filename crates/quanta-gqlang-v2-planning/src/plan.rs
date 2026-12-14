@@ -751,6 +751,13 @@ fn walk(
     input: &SemanticPlanInputV2,
     charge: &mut ChargeV2,
 ) -> Result<WalkV2, PlanningDiagnosticV1> {
+    walk_from(WalkFrameV2::Input(input), charge)
+}
+
+fn walk_from(
+    first: WalkFrameV2<'_>,
+    charge: &mut ChargeV2,
+) -> Result<WalkV2, PlanningDiagnosticV1> {
     let mut capabilities = BTreeSet::new();
     let mut families = Vec::new();
     let mut effects = ExpressionEffectsV2::pure_scalar();
@@ -758,7 +765,7 @@ fn walk(
     let mut algebra_depth = 0_u32;
     let mut plan_class: Option<CardinalityClassV2> = None;
     let mut values: Vec<CardinalityClassV2> = Vec::new();
-    let mut stack: Vec<WalkFrameV2<'_>> = vec![WalkFrameV2::Input(input)];
+    let mut stack: Vec<WalkFrameV2<'_>> = vec![first];
 
     while let Some(frame) = stack.pop() {
         match frame {

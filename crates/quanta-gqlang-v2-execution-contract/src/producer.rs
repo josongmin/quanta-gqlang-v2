@@ -9,6 +9,7 @@ pub use crate::projection::{
     project_relation, project_relation_root, ExecutionCompositionBodyProjectionV3,
     ExecutionCompositionProducerProjectionV3, ExecutionCompositionProjectionFailureV3,
 };
+pub use crate::scalar_request::grouped::grouped_relation_projection_demand_v3;
 pub use crate::scalar_request::{
     onelet_composition_projection_demand_v3, scalar_relation_projection_demand_v3,
     ScalarProjectionFailureV3,
@@ -135,6 +136,17 @@ pub fn project_scalar_item_v3(
     let relation = crate::scalar_request::project_scalar_relation_v3(read)?;
     Ok(ProjectedScalarItemV3(
         ExecutionItemV3::new_scalar_relation_v3(read.item_id_v3(), relation, plan),
+    ))
+}
+
+/// Consume the checked Group/Order/Limit algebra only after its same-root
+/// execution projection demand has entered.
+pub fn project_grouped_item_v3(
+    plan: &AdmittedScalarPlanV3<'_>,
+) -> Result<ProjectedScalarItemV3, ScalarProjectionFailureV3> {
+    let relation = crate::scalar_request::grouped::project_grouped_relation_v3(plan)?;
+    Ok(ProjectedScalarItemV3(
+        ExecutionItemV3::new_scalar_relation_v3(plan.item_id_v3(), relation, plan),
     ))
 }
 

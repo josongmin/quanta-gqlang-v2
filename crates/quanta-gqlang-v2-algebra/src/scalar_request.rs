@@ -5,9 +5,9 @@ use crate::{AlgebraFailureKindV2, AlgebraFamilyV2};
 use quanta_gqlang_v2_sema::{
     AdmittedOneLetSemanticDocumentV3, AdmittedScalarSemanticDocumentV3,
     AdmittedSourceSemanticDocumentV3, CheckedLocatedSpanV2, DownstreamBudgetReceiptV2,
-    FrontendRequestMaterializationRootV3, FrontendStorageRefusalV3, OutputColumnOriginV2,
-    RelationOutputContractV2, ResolvedScanSourceV2, ScalarSourceProjectReadV3, SemanticItemIdV2,
-    TypedExprShapeV2, TypedExprV2,
+    FrontendRequestMaterializationRootV3, FrontendRetainedStoragePermitV3,
+    FrontendStorageRefusalV3, OutputColumnOriginV2, RelationOutputContractV2, ResolvedScanSourceV2,
+    ScalarSourceProjectReadV3, SemanticItemIdV2, TypedExprShapeV2, TypedExprV2,
 };
 use quanta_gqlang_v2_types::{
     AggregationClassV1, CardinalityV1, ExpressionEffectsV2, ExpressionTypeStateV2,
@@ -18,6 +18,7 @@ use quanta_gqlang_v2_types::{
 /// BTree provenance or issuing a detached V2 lowering product.
 pub struct AdmittedScalarAlgebraV3<'authority> {
     semantic: AdmittedScalarSemanticDocumentV3<'authority>,
+    grouped: Option<(crate::CheckedAlgebraNodeV2, FrontendRetainedStoragePermitV3)>,
 }
 
 /// The two authenticated Query roots remain with the Composition semantic owner.
@@ -48,8 +49,11 @@ impl AdmittedSourceAlgebraV3<'_> {
     }
 
     #[must_use]
-    pub const fn root_family_v3(&self) -> AlgebraFamilyV2 {
-        AlgebraFamilyV2::Project
+    pub fn root_family_v3(&self) -> AlgebraFamilyV2 {
+        match self {
+            Self::Scalar(value) => value.root_family_v3(),
+            Self::OneLet(_) => AlgebraFamilyV2::Project,
+        }
     }
 }
 
@@ -150,8 +154,20 @@ impl AdmittedScalarAlgebraV3<'_> {
     }
 
     #[must_use]
-    pub const fn root_family_v3(&self) -> AlgebraFamilyV2 {
-        AlgebraFamilyV2::Project
+    pub fn root_family_v3(&self) -> AlgebraFamilyV2 {
+        self.grouped
+            .as_ref()
+            .map_or(AlgebraFamilyV2::Project, |(root, _)| root.family())
+    }
+
+    #[must_use]
+    pub fn grouped_root_v3(&self) -> Option<&crate::CheckedAlgebraNodeV2> {
+        self.grouped.as_ref().map(|(root, _)| root)
+    }
+
+    #[must_use]
+    pub fn grouped_semantic_v3(&self) -> Option<&AdmittedScalarSemanticDocumentV3<'_>> {
+        self.grouped.as_ref().map(|_| &self.semantic)
     }
 
     #[must_use]
@@ -164,6 +180,9 @@ impl AdmittedScalarAlgebraV3<'_> {
         root: &FrontendRequestMaterializationRootV3<'_>,
         source: &str,
     ) -> Result<(), FrontendStorageRefusalV3> {
+        if let Some((_, storage)) = &self.grouped {
+            storage.validate_owner_v3(root, self.semantic.source_id_v3(), source)?;
+        }
         self.semantic.validate_owner_v3(root, source)
     }
 }
@@ -173,6 +192,7 @@ pub enum ScalarAlgebraRequestErrorV3 {
     Storage(FrontendStorageRefusalV3),
     UnsupportedShape,
     SemanticStepLimit,
+    DemandOverflow,
     Algebra(AlgebraFailureKindV2),
 }
 
@@ -274,6 +294,33 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
     semantic
         .validate_owner_v3(root, source)
         .map_err(ScalarAlgebraRequestErrorV3::Storage)?;
+    if semantic.grouped_relation_v3().is_some() {
+        if semantic.budget_receipt_v3().max_semantic_steps() < 5 {
+            return Err(ScalarAlgebraRequestErrorV3::SemanticStepLimit);
+        }
+        // Four unary children and one typed expression table are cloned into
+        // the canonical checked Algebra nodes. Wide stage outputs share type
+        // cells but retain their provenance and column buffers.
+        let field_bytes = std::mem::size_of::<quanta_gqlang_v2_sema::OutputColumnContractV2>()
+            + std::mem::size_of::<TypedExprV2>();
+        let bytes = semantic
+            .expression_count_v3()
+            .checked_mul(8 * field_bytes)
+            .and_then(|bytes| bytes.checked_add(source.len().checked_mul(16)?))
+            .and_then(|bytes| {
+                bytes.checked_add(16 * std::mem::size_of::<crate::CheckedAlgebraNodeV2>())
+            })
+            .ok_or(ScalarAlgebraRequestErrorV3::DemandOverflow)?;
+        let storage = root
+            .reserve_v3(semantic.source_id_v3(), source, bytes)
+            .map_err(ScalarAlgebraRequestErrorV3::Storage)?;
+        let lowered = crate::normalize::lower_grouped_files_v3(&semantic)
+            .map_err(|error| ScalarAlgebraRequestErrorV3::Algebra(error.kind()))?;
+        return Ok(AdmittedScalarAlgebraV3 {
+            semantic,
+            grouped: Some((lowered, storage)),
+        });
+    }
     let view = semantic
         .scalar_source_project_read_v3()
         .ok_or(ScalarAlgebraRequestErrorV3::UnsupportedShape)?;
@@ -281,7 +328,10 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
         return Err(ScalarAlgebraRequestErrorV3::SemanticStepLimit);
     }
     checked_scalar_view(&view, false)?;
-    Ok(AdmittedScalarAlgebraV3 { semantic })
+    Ok(AdmittedScalarAlgebraV3 {
+        semantic,
+        grouped: None,
+    })
 }
 
 /// Normalize both already sealed Query roots using the same scalar shape

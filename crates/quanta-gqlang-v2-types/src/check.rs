@@ -16,7 +16,8 @@ use std::sync::Arc;
 mod scalar_request;
 mod value;
 pub use scalar_request::{
-    check_one_let_composition_with_request_owner_v3, check_scalar_projection_with_request_owner_v3,
+    check_grouped_files_with_request_owner_v3, check_one_let_composition_with_request_owner_v3,
+    check_scalar_projection_with_request_owner_v3, grouped_files_type_storage_upper_v3,
     one_let_composition_type_storage_upper_v3, scalar_projection_type_storage_upper_v3,
     AdmittedScalarProjectionFactsV3, ScalarProjectionCheckRequestErrorV3, TypeFactsReaderV3,
 };
@@ -680,89 +681,7 @@ impl DocumentChecker<'_, '_> {
         value: &LiteralV1,
         deferred: bool,
     ) -> Result<(ValueTypeV1, TypedLiteralFactV2), TypeDiagnosticV2> {
-        let location = self.location(node);
-        match value {
-            LiteralV1::Int(text)
-                if deferred && text == "170141183460469231731687303715884105728" =>
-            {
-                Ok((
-                    ValueTypeV1::int(),
-                    TypedLiteralFactV2::DeferredI128MinMagnitude,
-                ))
-            }
-            LiteralV1::Int(text) => {
-                if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(TypeDiagnosticV2::MalformedLiteral {
-                        node_id: node.id,
-                        location,
-                    });
-                }
-                text.parse::<i128>()
-                    .map(|value| {
-                        (
-                            ValueTypeV1::int(),
-                            TypedLiteralFactV2::Value(TypedLiteralValueV2::Int(value)),
-                        )
-                    })
-                    .map_err(|_parse_error| TypeDiagnosticV2::IntegerOutOfRange {
-                        node_id: node.id,
-                        location,
-                        text: text.clone(),
-                    })
-            }
-            LiteralV1::Float(text) => {
-                let Some((whole, fraction)) = text.split_once('.') else {
-                    return Err(TypeDiagnosticV2::MalformedLiteral {
-                        node_id: node.id,
-                        location,
-                    });
-                };
-                if whole.is_empty()
-                    || fraction.is_empty()
-                    || text.matches('.').count() != 1
-                    || !whole
-                        .bytes()
-                        .chain(fraction.bytes())
-                        .all(|byte| byte.is_ascii_digit())
-                {
-                    return Err(TypeDiagnosticV2::MalformedLiteral {
-                        node_id: node.id,
-                        location,
-                    });
-                }
-                let value = text
-                    .parse::<f64>()
-                    .map_err(|_parse_error| TypeDiagnosticV2::FloatNonFinite { location })?;
-                if !value.is_finite() {
-                    return Err(TypeDiagnosticV2::FloatNonFinite { location });
-                }
-                if value == 0.0 && lexical_nonzero(text) {
-                    return Err(TypeDiagnosticV2::FloatUnderflow {
-                        node_id: node.id,
-                        location,
-                        text: text.clone(),
-                    });
-                }
-                Ok((
-                    ValueTypeV1::float(),
-                    TypedLiteralFactV2::Value(TypedLiteralValueV2::Float(FiniteF64V2::try_new(
-                        value, location,
-                    )?)),
-                ))
-            }
-            LiteralV1::Str(value) => Ok((
-                ValueTypeV1::string(),
-                TypedLiteralFactV2::Value(TypedLiteralValueV2::String(value.clone())),
-            )),
-            LiteralV1::Bool(value) => Ok((
-                ValueTypeV1::bool(),
-                TypedLiteralFactV2::Value(TypedLiteralValueV2::Bool(*value)),
-            )),
-            LiteralV1::Null => Ok((
-                ValueTypeV1::null(),
-                TypedLiteralFactV2::Value(TypedLiteralValueV2::Null),
-            )),
-        }
+        type_literal_at_v2(node.id, self.location(node), value, deferred)
     }
 
     fn resolve_unary(
@@ -1050,17 +969,8 @@ impl DocumentChecker<'_, '_> {
                 }
                 let candidates = family_entries
                     .into_iter()
-                    .filter(|entry| match &entry.signature {
-                        CallableSignatureV2::AggregateStar { .. } => exact_star,
-                        CallableSignatureV2::AnySingle { .. } => !any_star && arg_types.len() == 1,
-                        CallableSignatureV2::Fixed { params, .. } => {
-                            !any_star
-                                && params.len() == arg_types.len()
-                                && params
-                                    .iter()
-                                    .zip(arg_types)
-                                    .all(|(expected, actual)| state_accepts(actual, expected))
-                        }
+                    .filter(|entry| {
+                        builtin_signature_accepts(&entry.signature, any_star, arg_types)
                     })
                     .collect::<Vec<_>>();
                 if candidates.is_empty() {
@@ -1171,6 +1081,104 @@ impl DocumentChecker<'_, '_> {
 fn lexical_nonzero(text: &str) -> bool {
     text.bytes()
         .any(|byte| byte.is_ascii_digit() && byte != b'0')
+}
+
+fn type_literal_at_v2(
+    node_id: HirNodeIdV1,
+    location: LocatedSpanV2,
+    value: &LiteralV1,
+    deferred: bool,
+) -> Result<(ValueTypeV1, TypedLiteralFactV2), TypeDiagnosticV2> {
+    match value {
+        LiteralV1::Int(text) if deferred && text == "170141183460469231731687303715884105728" => {
+            Ok((
+                ValueTypeV1::int(),
+                TypedLiteralFactV2::DeferredI128MinMagnitude,
+            ))
+        }
+        LiteralV1::Int(text) => {
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(TypeDiagnosticV2::MalformedLiteral { node_id, location });
+            }
+            text.parse::<i128>()
+                .map(|value| {
+                    (
+                        ValueTypeV1::int(),
+                        TypedLiteralFactV2::Value(TypedLiteralValueV2::Int(value)),
+                    )
+                })
+                .map_err(|_parse_error| TypeDiagnosticV2::IntegerOutOfRange {
+                    node_id,
+                    location,
+                    text: text.clone(),
+                })
+        }
+        LiteralV1::Float(text) => {
+            let Some((whole, fraction)) = text.split_once('.') else {
+                return Err(TypeDiagnosticV2::MalformedLiteral { node_id, location });
+            };
+            if whole.is_empty()
+                || fraction.is_empty()
+                || text.matches('.').count() != 1
+                || !whole
+                    .bytes()
+                    .chain(fraction.bytes())
+                    .all(|byte| byte.is_ascii_digit())
+            {
+                return Err(TypeDiagnosticV2::MalformedLiteral { node_id, location });
+            }
+            let value = text
+                .parse::<f64>()
+                .map_err(|_parse_error| TypeDiagnosticV2::FloatNonFinite { location })?;
+            if !value.is_finite() {
+                return Err(TypeDiagnosticV2::FloatNonFinite { location });
+            }
+            if value == 0.0 && lexical_nonzero(text) {
+                return Err(TypeDiagnosticV2::FloatUnderflow {
+                    node_id,
+                    location,
+                    text: text.clone(),
+                });
+            }
+            Ok((
+                ValueTypeV1::float(),
+                TypedLiteralFactV2::Value(TypedLiteralValueV2::Float(FiniteF64V2::try_new(
+                    value, location,
+                )?)),
+            ))
+        }
+        LiteralV1::Str(value) => Ok((
+            ValueTypeV1::string(),
+            TypedLiteralFactV2::Value(TypedLiteralValueV2::String(value.clone())),
+        )),
+        LiteralV1::Bool(value) => Ok((
+            ValueTypeV1::bool(),
+            TypedLiteralFactV2::Value(TypedLiteralValueV2::Bool(*value)),
+        )),
+        LiteralV1::Null => Ok((
+            ValueTypeV1::null(),
+            TypedLiteralFactV2::Value(TypedLiteralValueV2::Null),
+        )),
+    }
+}
+
+fn builtin_signature_accepts(
+    signature: &CallableSignatureV2,
+    star: bool,
+    arguments: &[ExpressionTypeStateV2],
+) -> bool {
+    match signature {
+        CallableSignatureV2::AggregateStar { .. } => star,
+        CallableSignatureV2::AnySingle { .. } => !star && arguments.len() == 1,
+        CallableSignatureV2::Fixed { params, .. } => {
+            !star
+                && params.len() == arguments.len()
+                && params
+                    .iter()
+                    .zip(arguments)
+                    .all(|(expected, actual)| state_accepts(actual, expected))
+        }
+    }
 }
 
 fn state_accepts(state: &ExpressionTypeStateV2, expected: &ValueTypeV1) -> bool {

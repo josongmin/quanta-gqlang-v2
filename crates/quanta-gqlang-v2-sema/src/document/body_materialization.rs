@@ -12,6 +12,9 @@ use quanta_gqlang_v2_modules::{
     DocumentTopologyRequestErrorV3,
 };
 
+#[path = "body_materialization/grouped.rs"]
+mod grouped;
+
 struct ScalarBodyBuffersV3 {
     expressions: Vec<(SourceQualifiedNodeIdV2, TypedExprV2)>,
     source_columns: Vec<OutputColumnContractV2>,
@@ -804,6 +807,9 @@ pub fn materialize_source_inline_view_with_request_owner_v3<'authority>(
         }
         _ => return Err(SourceBodyMaterializationRequestErrorV3::UnsupportedShape),
     };
+    if assets.is_empty() && quanta_gqlang_v2_hir::GroupedFilesQueryV3::read_v3(query).is_some() {
+        return grouped::materialize_grouped_files_v3(typed, topology, root, source);
+    }
     let quanta_gqlang_v2_hir::RelationExprKindV1::Project(project) = &query.body.kind else {
         return Err(SourceBodyMaterializationRequestErrorV3::UnsupportedShape);
     };

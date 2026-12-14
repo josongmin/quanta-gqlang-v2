@@ -329,6 +329,27 @@ impl AdmittedScalarSemanticDocumentV3<'_> {
         )
     }
 
+    /// The exact request-checked Query and its complete typed expression table.
+    #[must_use]
+    pub fn grouped_relation_v3(&self) -> Option<&crate::TypedRelationV2> {
+        let relation = &self.body.relation;
+        (self.kind == AdmittedScalarSemanticKindV3::Query
+            && matches!(relation.root(), crate::TypedRelationExprV2::Limit(..)))
+        .then_some(relation)
+    }
+
+    #[must_use]
+    pub fn grouped_expressions_v3(
+        &self,
+    ) -> &[(crate::SourceQualifiedNodeIdV2, crate::TypedExprV2)] {
+        &self.body.expressions
+    }
+
+    #[must_use]
+    pub fn budget_receipt_v3(&self) -> crate::DownstreamBudgetReceiptV2 {
+        self.body._types._authority.budget().downstream_receipt()
+    }
+
     #[must_use]
     pub fn source_id_v3(&self) -> SourceIdV2 {
         self.body.source_id_v3()

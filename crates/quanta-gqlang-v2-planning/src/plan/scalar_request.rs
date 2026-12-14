@@ -1,6 +1,9 @@
 //! Compact request-owned plan for the checked Project(Scan) family.
 
-use super::{classified_result_and_cost, determinism_of, relational_facts_from_shape};
+use super::{
+    classified_result_and_cost, determinism_of, relational_facts, relational_facts_from_shape,
+    walk_from, ChargeV2, WalkFrameV2,
+};
 use crate::capability::CapabilityV2;
 use crate::cost::{CardinalityClassV2, SemanticCostV2};
 use crate::effect::{
@@ -195,6 +198,19 @@ impl AdmittedScalarPlanV3<'_> {
     }
 
     #[must_use]
+    pub fn grouped_read_v3(
+        &self,
+    ) -> Option<(
+        &quanta_gqlang_v2_algebra::CheckedAlgebraNodeV2,
+        &quanta_gqlang_v2_sema::AdmittedScalarSemanticDocumentV3<'_>,
+    )> {
+        Some((
+            self.algebra.grouped_root_v3()?,
+            self.algebra.grouped_semantic_v3()?,
+        ))
+    }
+
+    #[must_use]
     pub fn item_id_v3(&self) -> SemanticItemIdV2 {
         self.algebra.item_id_v3()
     }
@@ -241,7 +257,10 @@ impl AdmittedScalarPlanV3<'_> {
 
     #[must_use]
     pub const fn policy_node_count_v3(&self) -> usize {
-        2
+        match &self.policy {
+            PlanPolicyV2::Relational { nodes, .. } => *nodes as usize,
+            _ => 0,
+        }
     }
 
     #[must_use]
@@ -332,6 +351,37 @@ pub fn plan_scalar_source_project_with_request_owner_v3<'authority>(
     algebra
         .validate_owner_v3(root, source)
         .map_err(ScalarPlanningRequestErrorV3::Storage)?;
+    if let (Some(tree), Some(semantic)) = (algebra.grouped_root_v3(), algebra.grouped_semantic_v3())
+    {
+        let relation = semantic
+            .grouped_relation_v3()
+            .ok_or(ScalarPlanningRequestErrorV3::UnsupportedShape)?;
+        // The ordinary planner visits five unary nodes, retaining five stack,
+        // family, effect, capability and cardinality slots over the walk.
+        let scratch = 16
+            * (std::mem::size_of::<WalkFrameV2<'_>>()
+                + std::mem::size_of::<CapabilityV2>()
+                + std::mem::size_of::<AlgebraFamilyV2>()
+                + std::mem::size_of::<CardinalityClassV2>())
+            + 1024; // capability set node and vector allocation headers
+        let _scratch = root
+            .reserve_v3(relation.item_id().source_id(), source, scratch)
+            .map_err(ScalarPlanningRequestErrorV3::Storage)?;
+        let mut charge = ChargeV2::new(semantic.budget_receipt_v3().max_semantic_steps());
+        let walk = walk_from(WalkFrameV2::AlgebraEnter(tree), &mut charge)
+            .map_err(ScalarPlanningRequestErrorV3::SemanticSteps)?;
+        let facts = relational_facts(tree, &walk);
+        let (result, cost) = classified_result_and_cost(&facts);
+        let root_location = relation.location().clone();
+        return Ok(AdmittedScalarPlanV3 {
+            algebra,
+            result,
+            cost,
+            effects: walk.effects,
+            policy: facts.policy,
+            root_location,
+        });
+    }
     let (result, cost, effects, policy, root_location) = {
         let read = algebra
             .scalar_read_v3()

@@ -962,3 +962,63 @@ fn scalar_request_refuses_other_roots_and_one_byte_short_budget() {
     ));
     assert_eq!(live.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn request_owned_grouped_files_seals_typed_aggregate_pipeline_v3() {
+    use quanta_gqlang_v2_execution_contract::{
+        ExecutionCardinalityV3, ExecutionScalarTypeV3, ExecutionValueTypeShapeReadV3,
+    };
+
+    let source = concat!(
+        "from files f | group by f.path | project path as path, ",
+        "count(f.path) as n, count_distinct(f.path) as d, sum(2) as total, ",
+        "min(2) as lo, max(3) as hi, array(\"member\") as members | order by path desc | limit 1",
+    );
+    let authority =
+        authority_with_workspace_files(FrontendRelationAuthorityV2::CanonicalWorkspaceFiles);
+    let live = Arc::new(AtomicU64::new(0));
+    let sink = new_sink(&live);
+    let root = FrontendRequestMaterializationRootV3::from_issued_sink_v3(DOC_SOURCE, source, &sink);
+    let shared = compile_scalar_source_with_request_owner_v3(DOC_SOURCE, source, &authority, &root)
+        .expect("request-owned group compiles")
+        .into_shared_with_request_owner_v3(&root, source)
+        .expect("retain the issued execution");
+    assert_eq!(shared.validate_issued_sink_v3(&sink), Ok(()));
+    let relation = shared.relation_read_v3().expect("typed execution relation");
+    let limit = relation.root();
+    assert_eq!(limit.family(), AlgebraFamilyV2::Limit);
+    assert_eq!(limit.limit_count(), Some(1));
+    let order = limit.children().get(0).expect("order");
+    assert_eq!(order.family(), AlgebraFamilyV2::Sort);
+    let fold = order.children().get(0).expect("aggregate");
+    assert_eq!(fold.family(), AlgebraFamilyV2::Aggregate);
+    let group = fold.children().get(0).expect("group");
+    assert_eq!(group.family(), AlgebraFamilyV2::Group);
+    assert_eq!(group.partition_input().len(), 1);
+    assert_eq!(
+        group.children().get(0).expect("source").family(),
+        AlgebraFamilyV2::Scan
+    );
+    let schema = limit.schema();
+    assert_eq!(schema.fields().len(), 7);
+    assert_eq!(schema.cardinality(), ExecutionCardinalityV3::Sequence);
+    let path = schema.fields().get(0).expect("path");
+    assert_eq!(path.name(), "path");
+    assert_eq!(
+        path.value_type().shape(),
+        ExecutionValueTypeShapeReadV3::Scalar(ExecutionScalarTypeV3::RepoPath)
+    );
+    for field in schema.fields().iter().skip(1).take(5) {
+        assert_eq!(
+            field.value_type().shape(),
+            ExecutionValueTypeShapeReadV3::Scalar(ExecutionScalarTypeV3::Int)
+        );
+    }
+    let members = schema.fields().get(6).expect("array");
+    assert_eq!(members.name(), "members");
+    assert!(
+        matches!(members.value_type().shape(), ExecutionValueTypeShapeReadV3::Collection {
+        element, cardinality: ExecutionCardinalityV3::Sequence,
+    } if element.shape() == ExecutionValueTypeShapeReadV3::Scalar(ExecutionScalarTypeV3::String))
+    );
+}

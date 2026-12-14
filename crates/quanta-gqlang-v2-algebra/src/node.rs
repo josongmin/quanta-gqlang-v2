@@ -350,6 +350,19 @@ impl CheckedAlgebraNodeV2 {
         }
     }
 
+    /// Child of the request-owned unary relation pipeline. Borrows the
+    /// checked node without allocating during projection preflight.
+    #[must_use]
+    pub fn unary_input_v3(&self) -> Option<&Self> {
+        match &self.op {
+            AlgebraOpV2::Group { input, .. }
+            | AlgebraOpV2::Aggregate { input, .. }
+            | AlgebraOpV2::Sort { input, .. }
+            | AlgebraOpV2::Limit { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+
     /// Resolved scan source, when this node is a scan.
     #[must_use]
     pub const fn scan_source(&self) -> Option<&ResolvedScanSourceV2> {

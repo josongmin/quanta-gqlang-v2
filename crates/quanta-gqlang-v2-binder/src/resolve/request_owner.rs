@@ -300,7 +300,7 @@ impl<G: ModuleGraphViewV1> Binder<G> {
             );
         }
         if let [ProgramItemHirV1::Query(query)] = document.items.as_slice() {
-            if let Some(grouped) = grouped::GroupedFilesBindingInputV3::read_v3(query) {
+            if let Some(grouped) = quanta_gqlang_v2_hir::GroupedFilesQueryV3::read_v3(query) {
                 return self
                     .resolve_grouped_files_with_request_owner_v3(grouped, root, source_id, source);
             }

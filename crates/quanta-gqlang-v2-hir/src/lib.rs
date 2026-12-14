@@ -43,6 +43,7 @@ mod id;
 mod integrity;
 mod item;
 mod relation;
+mod request_grouped;
 mod request_storage;
 mod shape;
 mod span;
@@ -64,6 +65,7 @@ pub use depth::{
     HirDepthAdmissionErrorV3, HirDepthDiagnosticV2, HirDepthDimensionV2,
 };
 pub use id::{HirNodeIdGen, HirNodeIdV1};
+pub use request_grouped::{GroupedFilesProjectionV3, GroupedFilesQueryV3};
 pub use request_storage::{
     FrontendRequestMaterializationRootV3, FrontendRequestStoragePermitV3,
     FrontendRequestStorageSinkV3, FrontendRetainedStoragePermitV3, FrontendStorageRefusalV3,

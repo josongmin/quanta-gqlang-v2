@@ -471,7 +471,13 @@ fn lower_root_with_budget(
                 }
             }
             Frame::Finish(Finish { stage, plan }) => {
-                let node = assemble(document, item_id, stage, plan, &mut results)?;
+                let node = assemble(
+                    &|key| document.expression(key),
+                    item_id,
+                    stage,
+                    plan,
+                    &mut results,
+                )?;
                 results.push(node);
             }
         }
@@ -492,8 +498,8 @@ enum Frame<'a> {
 
 /// Assemble one node from a finished stage, consuming exactly the child
 /// results this stage's plan lowered.
-fn assemble(
-    document: &SemanticDocumentV2,
+fn assemble<'expr>(
+    expression: &dyn Fn(SourceQualifiedNodeIdV2) -> Option<&'expr TypedExprV2>,
     item_id: SemanticItemIdV2,
     stage: &TypedRelationExprV2,
     plan: StagePlan<'_>,
@@ -529,7 +535,7 @@ fn assemble(
             assemble_filter(item_id, stage, location, output, exists, ordinary, results)
         }
         StagePlan::Project => {
-            let expressions = checked_expressions(document, stage.expressions(), location)?;
+            let expressions = checked_expressions(expression, stage.expressions(), location)?;
             let input = take_one(results, location)?;
             let aggregate = expressions.iter().any(|expression| {
                 expression.aggregate_context().aggregation() == AggregationClassV1::Aggregate
@@ -612,7 +618,7 @@ fn assemble(
             })
         }
         StagePlan::Group => {
-            let keys = checked_expressions(document, stage.expressions(), location)?;
+            let keys = checked_expressions(expression, stage.expressions(), location)?;
             let input = take_one(results, location)?;
             CheckedAlgebraNodeV2::new(
                 item_id,
@@ -654,7 +660,7 @@ fn assemble(
             })
         }
         StagePlan::Sort => {
-            let expressions = checked_expressions(document, stage.expressions(), location)?;
+            let expressions = checked_expressions(expression, stage.expressions(), location)?;
             let input = take_one(results, location)?;
             let keys = output.ordering().to_vec();
             if expressions.len() != keys.len()
@@ -685,6 +691,82 @@ fn assemble(
             })
         }
     }
+}
+
+/// Normalize the five authenticated unary stages through the same constructors
+/// and expression-custody checks used by the ordinary Algebra walk.
+pub(super) fn lower_grouped_files_v3(
+    semantic: &quanta_gqlang_v2_sema::AdmittedScalarSemanticDocumentV3<'_>,
+) -> Result<CheckedAlgebraNodeV2, AlgebraDiagnosticV2> {
+    let relation = semantic.grouped_relation_v3().ok_or_else(|| {
+        AlgebraDiagnosticV2::new(
+            AlgebraFailureKindV2::InvalidStageContract,
+            None,
+            "missing checked Files Group",
+        )
+    })?;
+    let mut stage = relation.root();
+    let mut stages = Vec::with_capacity(5);
+    for plan in [
+        StagePlan::Limit,
+        StagePlan::Sort,
+        StagePlan::Project,
+        StagePlan::Group,
+        StagePlan::Scan,
+    ] {
+        let valid = matches!(
+            (&plan, stage),
+            (StagePlan::Limit, TypedRelationExprV2::Limit(..))
+                | (StagePlan::Sort, TypedRelationExprV2::Sort(_))
+                | (StagePlan::Project, TypedRelationExprV2::Project(_))
+                | (StagePlan::Group, TypedRelationExprV2::Group(_))
+                | (StagePlan::Scan, TypedRelationExprV2::Scan(_))
+        );
+        let mut children = stage.inputs();
+        let child = children.next();
+        if !valid
+            || children.next().is_some()
+            || (child.is_none() != matches!(&plan, StagePlan::Scan))
+        {
+            return Err(failure(
+                AlgebraFailureKindV2::InvalidStageContract,
+                stage.location(),
+                "invalid grouped Files stage",
+            ));
+        }
+        stages.push((stage, plan));
+        if let Some(child) = child {
+            stage = child;
+        }
+    }
+    let table = semantic.grouped_expressions_v3();
+    let expression = |key| {
+        table
+            .binary_search_by_key(&key, |(id, _)| *id)
+            .ok()
+            .map(|idx| &table[idx].1)
+    };
+    let mut results = Vec::with_capacity(1);
+    for (stage, plan) in stages.into_iter().rev() {
+        let node = assemble(&expression, relation.item_id(), stage, plan, &mut results)?;
+        results.push(node);
+    }
+    let node = take_one(&mut results, relation.location())?;
+    if node.output() != relation.output()
+        || !matches!(
+            node.unary_input_v3()
+                .and_then(CheckedAlgebraNodeV2::unary_input_v3)
+                .map(CheckedAlgebraNodeV2::family),
+            Some(AlgebraFamilyV2::Aggregate)
+        )
+    {
+        return Err(failure(
+            AlgebraFailureKindV2::InvalidStageContract,
+            relation.location(),
+            "grouped Files projection must fold",
+        ));
+    }
+    Ok(node)
 }
 
 fn assemble_filter(
@@ -1078,21 +1160,21 @@ fn two_inputs(
     Ok((left, right))
 }
 
-fn checked_expressions(
-    document: &SemanticDocumentV2,
+fn checked_expressions<'expr>(
+    expression: &dyn Fn(SourceQualifiedNodeIdV2) -> Option<&'expr TypedExprV2>,
     keys: &[SourceQualifiedNodeIdV2],
     location: &CheckedLocatedSpanV2,
 ) -> Result<Vec<TypedExprV2>, AlgebraDiagnosticV2> {
     keys.iter()
         .map(|key| {
-            if key.source_id != document.source_id() {
+            if key.source_id != location.location().source_id {
                 return Err(failure(
                     AlgebraFailureKindV2::ForeignSemanticFact,
                     location,
                     "stage expression belongs to another semantic document",
                 ));
             }
-            document.expression(*key).cloned().ok_or_else(|| {
+            expression(*key).cloned().ok_or_else(|| {
                 failure(
                     AlgebraFailureKindV2::MissingExpression,
                     location,

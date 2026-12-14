@@ -238,32 +238,82 @@ pub fn type_source_inline_view_with_request_owner_v3<'authority>(
     if !std::ptr::eq(authority, session.authority) {
         return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
     }
-    let reader = bound.evidence_v3();
-    let (query, bytes) =
-        scalar_source_project_shape_v3(&declared, authority, session, reader, source)?;
-    let storage = root
-        .reserve_v3(source_id, source, bytes)
-        .map_err(SourceBodyTypesRequestErrorV3::Storage)?;
-
-    let quanta_gqlang_v2_hir::RelationExprKindV1::Project(project) = &query.body.kind else {
-        return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+    let checked = declared.checked().checked().as_checked();
+    let grouped = match checked.document().items.as_slice() {
+        [ProgramItemHirV1::Query(query)] => {
+            quanta_gqlang_v2_hir::GroupedFilesQueryV3::read_v3(query)
+                .map(|grouped| (query.as_ref(), grouped))
+        }
+        _ => None,
     };
-    let quanta_gqlang_v2_hir::RelationExprKindV1::Source(scan) = &project.input.kind else {
-        return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+    let (query, result) = if let Some((query, grouped)) = grouped {
+        let host = authority
+            .relations()
+            .get(&grouped.source.name)
+            .filter(|host| {
+                host.id().authority()
+                    == quanta_gqlang_v2_types::RelationAuthorityV2::CanonicalWorkspaceFiles
+            })
+            .ok_or(SourceBodyTypesRequestErrorV3::UnsupportedShape)?;
+        if session
+            .validator
+            .has_current_catalog_spelling_v3(&grouped.source.name)
+        {
+            return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+        }
+        let bytes = quanta_gqlang_v2_types::grouped_files_type_storage_upper_v3(&grouped)
+            .ok_or(SourceBodyTypesRequestErrorV3::DemandOverflow)?;
+        let storage = root
+            .reserve_v3(source_id, source, bytes)
+            .map_err(SourceBodyTypesRequestErrorV3::Storage)?;
+        (
+            query,
+            quanta_gqlang_v2_types::check_grouped_files_with_request_owner_v3(
+                &checked,
+                extended,
+                host.relation_type().row(),
+                builtins,
+                storage,
+                root,
+                source_id,
+                source,
+            ),
+        )
+    } else {
+        let (query, bytes) = scalar_source_project_shape_v3(
+            &declared,
+            authority,
+            session,
+            bound.evidence_v3(),
+            source,
+        )?;
+        let storage = root
+            .reserve_v3(source_id, source, bytes)
+            .map_err(SourceBodyTypesRequestErrorV3::Storage)?;
+        let quanta_gqlang_v2_hir::RelationExprKindV1::Project(project) = &query.body.kind else {
+            return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+        };
+        let quanta_gqlang_v2_hir::RelationExprKindV1::Source(scan) = &project.input.kind else {
+            return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+        };
+        let Some(host) = authority.relations().get(&scan.name) else {
+            return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
+        };
+        (
+            query,
+            quanta_gqlang_v2_types::check_scalar_projection_with_request_owner_v3(
+                &checked,
+                extended,
+                host.relation_type().row(),
+                builtins,
+                storage,
+                root,
+                source_id,
+                source,
+            ),
+        )
     };
-    let Some(host) = authority.relations().get(&scan.name) else {
-        return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
-    };
-    let facts = match quanta_gqlang_v2_types::check_scalar_projection_with_request_owner_v3(
-        &declared.checked().checked().as_checked(),
-        extended,
-        host.relation_type().row(),
-        builtins,
-        storage,
-        root,
-        source_id,
-        source,
-    ) {
+    let facts = match result {
         Ok(value) => value,
         Err(quanta_gqlang_v2_types::ScalarProjectionCheckRequestErrorV3::UnsupportedShape) => {
             return Err(SourceBodyTypesRequestErrorV3::UnsupportedShape);
