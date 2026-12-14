@@ -205,6 +205,11 @@ impl AdmittedScalarPlanV3<'_> {
     }
 
     #[must_use]
+    pub fn budget_receipt_v3(&self) -> quanta_gqlang_v2_sema::DownstreamBudgetReceiptV2 {
+        self.algebra.budget_receipt_v3()
+    }
+
+    #[must_use]
     pub fn grouped_read_v3(
         &self,
     ) -> Option<(

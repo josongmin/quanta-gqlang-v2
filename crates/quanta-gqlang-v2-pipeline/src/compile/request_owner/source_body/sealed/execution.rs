@@ -974,10 +974,7 @@ pub fn seal_source_execution_document_with_request_owner_v3(
             plan.validate_owner_v3(root, source)
                 .map_err(ScalarExecutionRequestErrorV3::Storage)?;
             let receipt = match &plan {
-                AdmittedSourcePlanV3::Scalar(scalar) => scalar
-                    .scalar_semantic_read_v3()
-                    .ok_or(ScalarExecutionRequestErrorV3::UnsupportedShape)?
-                    .budget_receipt_v3(),
+                AdmittedSourcePlanV3::Scalar(scalar) => scalar.budget_receipt_v3(),
                 AdmittedSourcePlanV3::OneLet(onelet) => onelet
                     .algebra_v3()
                     .source_project_reads_v3()

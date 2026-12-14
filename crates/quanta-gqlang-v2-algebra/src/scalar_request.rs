@@ -178,6 +178,11 @@ impl AdmittedScalarAlgebraV3<'_> {
     }
 
     #[must_use]
+    pub fn budget_receipt_v3(&self) -> DownstreamBudgetReceiptV2 {
+        self.semantic.budget_receipt_v3()
+    }
+
+    #[must_use]
     pub fn grouped_root_v3(&self) -> Option<&crate::CheckedAlgebraNodeV2> {
         self.grouped.as_ref().map(|(root, _)| root)
     }
