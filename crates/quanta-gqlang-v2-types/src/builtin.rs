@@ -128,6 +128,8 @@ impl BuiltinIdV2 {
             19 => Some("explain"),
             20 => Some("proof_size"),
             21 => Some("now"),
+            22 => Some("count_distinct"),
+            23 => Some("array"),
             _ => None,
         }
     }
@@ -301,7 +303,7 @@ impl BuiltinRegistryV2 {
         Ok(Self { entries })
     }
 
-    /// Reserve the pinned 21-entry builtin inventory before any String, Vec,
+    /// Reserve the pinned 23-entry builtin inventory before any String, Vec,
     /// or nested type Box is born. The inventory is defined by `try_closed`;
     /// adding an entry requires updating this source-count census together.
     pub fn try_closed_with_request_owner_v3(
@@ -313,19 +315,19 @@ impl BuiltinRegistryV2 {
         parent
             .validate_owner_v3(root, source_id, source)
             .map_err(BuiltinRegistryRequestErrorV3::Storage)?;
-        let name_bytes = (1..=21_u32).try_fold(0_usize, |total, id| {
+        let name_bytes = (1..=23_u32).try_fold(0_usize, |total, id| {
             total.checked_add(BuiltinIdV2(id).name()?.len())
         });
-        let retained_bytes = 21_usize
+        let retained_bytes = 23_usize
             .checked_mul(std::mem::size_of::<BuiltinEntryV2>())
             .and_then(|bytes| bytes.checked_add(name_bytes?))
             .and_then(|bytes| {
-                20_usize
+                21_usize
                     .checked_mul(std::mem::size_of::<ValueTypeV1>())
                     .and_then(|params| bytes.checked_add(params))
             })
             .and_then(|bytes| {
-                2_usize
+                3_usize
                     .checked_mul(std::mem::size_of::<ValueTypeV1>())
                     .and_then(|boxes| bytes.checked_add(boxes))
             })
@@ -545,6 +547,25 @@ impl BuiltinRegistryV2 {
                 fixed(vec![], ValueTypeV1::scalar(crate::ScalarTyV1::Duration)),
                 now,
             ),
+            e(
+                22,
+                17,
+                "count_distinct",
+                CallableSignatureV2::AnySingle {
+                    result: ValueTypeV1::int(),
+                },
+                aggregate,
+            ),
+            e(
+                23,
+                18,
+                "array",
+                fixed(
+                    vec![ValueTypeV1::string()],
+                    ValueTypeV1::try_list(ValueTypeV1::string())?,
+                ),
+                aggregate,
+            ),
         ];
         Self::try_from_entries(entries)
     }
@@ -666,6 +687,8 @@ mod tests {
             ("explain", 14),
             ("proof_size", 15),
             ("now", 16),
+            ("count_distinct", 17),
+            ("array", 18),
         ] {
             assert_eq!(
                 registry.family_id(name),
@@ -673,7 +696,7 @@ mod tests {
                 "wrong family id for {name}"
             );
         }
-        assert_eq!(registry.entries.len(), 21);
+        assert_eq!(registry.entries.len(), 23);
         assert!(registry
             .entries
             .iter()
@@ -685,7 +708,7 @@ mod tests {
                 .map(|entry| entry.id)
                 .collect::<BTreeSet<_>>()
                 .len(),
-            21
+            23
         );
         let now = registry
             .entries
@@ -723,8 +746,8 @@ mod tests {
     #[test]
     fn closed_registry_storage_census_matches_pinned_producer() {
         let registry = BuiltinRegistryV2::try_closed().expect("valid static registry");
-        assert_eq!(registry.entries.len(), 21);
-        assert_eq!(registry.entries.capacity(), 21);
+        assert_eq!(registry.entries.len(), 23);
+        assert_eq!(registry.entries.capacity(), 23);
         let mut parameter_slots = 0;
         let mut boxed_collections = 0;
         for entry in &registry.entries {
@@ -745,8 +768,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(parameter_slots, 20);
-        assert_eq!(boxed_collections, 2);
+        assert_eq!(parameter_slots, 21);
+        assert_eq!(boxed_collections, 3);
     }
 
     #[test]
@@ -808,6 +831,8 @@ mod tests {
             (19, 14, "explain", "(bool)->proof_tree", explain),
             (20, 15, "proof_size", "(proof_tree)->int", linear),
             (21, 16, "now", "()->duration", now),
+            (22, 17, "count_distinct", "any->int", aggregate),
+            (23, 18, "array", "(string)->list<string>", aggregate),
         ];
         let registry = BuiltinRegistryV2::try_closed().expect("valid static registry");
         let actual = registry

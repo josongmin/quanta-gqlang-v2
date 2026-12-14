@@ -13,15 +13,15 @@ use quanta_gqlang_v2_conformance::{
 use quanta_gqlang_v2_frontend_contract::{
     analyze_source_document_v2, classify_single_source_root_v3, compile_source_document_v3,
     AlgebraFamilyV2, AnalysisItemV2, AnalysisStatusV2, ClosedFrontendAuthorityBuilderV2,
-    ClosedFrontendAuthorityV2, CompiledItemV2, ExecutionCallTargetV3, ExecutionCommandPhaseV3,
-    ExecutionEffectV3, ExecutionExpressionShapeV3, ExecutionFamilyV3, ExecutionJoinModeV3,
-    FrontendAuthorityErrorV2, FrontendAuthorityLocationV2, FrontendAuthoritySourceV2,
-    FrontendBudgetV2, FrontendCatalogAssetInputV2, FrontendCatalogPayloadV2,
-    FrontendGraphReferenceInputV2, FrontendLanguageVersionV2, FrontendLockfileInputV2,
-    FrontendPackInputV2, FrontendRelationCardinalityV2, FrontendRelationFieldInputV2,
-    FrontendRelationInputV2, FrontendScalarTypeV2, FrontendSourceRootFamilyV3,
-    FrontendSymbolTargetInputV3, GraphReferenceKindV2, OpenAnalysisAuthorityV2, PlannedItemV2,
-    SemanticItemIdV2, SourceIdV2,
+    ClosedFrontendAuthorityV2, CompiledItemV2, ExecutionCallTargetV3, ExecutionCardinalityV3,
+    ExecutionCommandPhaseV3, ExecutionEffectV3, ExecutionExpressionShapeV3, ExecutionFamilyV3,
+    ExecutionJoinModeV3, ExecutionScalarTypeV3, ExecutionValueTypeV3, FrontendAuthorityErrorV2,
+    FrontendAuthorityLocationV2, FrontendAuthoritySourceV2, FrontendBudgetV2,
+    FrontendCatalogAssetInputV2, FrontendCatalogPayloadV2, FrontendGraphReferenceInputV2,
+    FrontendLanguageVersionV2, FrontendLockfileInputV2, FrontendPackInputV2,
+    FrontendRelationCardinalityV2, FrontendRelationFieldInputV2, FrontendRelationInputV2,
+    FrontendScalarTypeV2, FrontendSourceRootFamilyV3, FrontendSymbolTargetInputV3,
+    GraphReferenceKindV2, OpenAnalysisAuthorityV2, PlannedItemV2, SemanticItemIdV2, SourceIdV2,
 };
 
 const HOST: SourceIdV2 = SourceIdV2::from_raw(1);
@@ -1028,6 +1028,128 @@ fn authored_aggregates_retain_partition_truth_and_reject_illegal_contexts() {
             expected_span,
             "{source}"
         );
+    }
+}
+
+#[test]
+fn authored_count_distinct_and_string_array_seal_typed_aggregates_v3() {
+    let authority = closed_authority();
+    let source_id = SourceIdV2::from_raw(403);
+    let source = "from findings f | group by f.repo | \
+                  project count_distinct(f.name) as distinct_names, array(f.name) as names";
+    let document = compile_source_document_v3(source_id, source, &authority)
+        .expect("registered aggregates must compile through the facade");
+    let [item] = document.execution().items() else {
+        panic!("expected one executable item");
+    };
+    let relation = item.relation().expect("aggregate relation");
+    let aggregate = relation.root();
+    assert_eq!(aggregate.family(), AlgebraFamilyV2::Aggregate);
+    let [group] = aggregate.children() else {
+        panic!("aggregate must consume one group");
+    };
+    assert_eq!(group.family(), AlgebraFamilyV2::Group);
+    assert_eq!(group.schema().partition_keys().len(), 1);
+    assert_eq!(
+        aggregate.schema().partition_keys(),
+        group.schema().partition_keys(),
+    );
+
+    let expected = [
+        (
+            "distinct_names",
+            "count_distinct",
+            ExecutionValueTypeV3::Scalar(ExecutionScalarTypeV3::Int),
+        ),
+        (
+            "names",
+            "array",
+            ExecutionValueTypeV3::Collection {
+                element: Box::new(ExecutionValueTypeV3::Scalar(ExecutionScalarTypeV3::String)),
+                cardinality: ExecutionCardinalityV3::Sequence,
+            },
+        ),
+    ];
+    let fields = aggregate.schema().fields();
+    assert_eq!(fields.len(), expected.len());
+    assert_eq!(aggregate.expressions().len(), expected.len());
+    for ((field, expression_id), (alias, builtin, value_type)) in
+        fields.iter().zip(aggregate.expressions()).zip(expected)
+    {
+        assert_eq!(field.name(), alias);
+        assert_eq!(field.value_type(), &value_type);
+        let expression = relation
+            .expressions()
+            .iter()
+            .find(|expression| expression.id() == *expression_id)
+            .expect("aggregate expression must be sealed");
+        assert_eq!(expression.value_type(), &value_type);
+        let ExecutionExpressionShapeV3::Call {
+            target: ExecutionCallTargetV3::Builtin { name },
+            arguments,
+        } = expression.shape()
+        else {
+            panic!("expected sealed {builtin} call");
+        };
+        assert_eq!(name, builtin);
+        let [Some(argument_id)] = arguments.as_ref() else {
+            panic!("expected one value argument for {builtin}");
+        };
+        let argument = relation
+            .expressions()
+            .iter()
+            .find(|expression| expression.id() == *argument_id)
+            .expect("aggregate argument must be sealed");
+        assert_eq!(
+            argument.value_type(),
+            &ExecutionValueTypeV3::Scalar(ExecutionScalarTypeV3::String),
+        );
+        assert!(matches!(
+            argument.shape(),
+            ExecutionExpressionShapeV3::Path { segments, .. } if segments.as_ref() == ["name"]
+        ));
+    }
+
+    let replay = compile_source_document_v3(source_id, source, &authority)
+        .expect("same admitted frontend inputs must compile again");
+    assert_eq!(
+        document.execution().contract_digest(),
+        replay.execution().contract_digest()
+    );
+    assert_eq!(
+        document.execution().qualification_digest(),
+        replay.execution().qualification_digest(),
+    );
+
+    let count_source = source.replace("count_distinct", "count");
+    let count = compile_source_document_v3(source_id, &count_source, &authority)
+        .expect("count remains a compatible integer aggregate");
+    assert_ne!(
+        document.execution().contract_digest(),
+        count.execution().contract_digest()
+    );
+
+    for (source, code) in [
+        (
+            "from findings f | project array(f.score) as names",
+            "types.bad_overload",
+        ),
+        (
+            "from findings f | project count_distinct(*) as n",
+            "types.invalid_star_argument",
+        ),
+    ] {
+        let error = compile_source_document_v3(source_id, source, &authority)
+            .expect_err("unsupported aggregate argument must refuse execution");
+        let quanta_gqlang_v2_frontend_contract::FrontendTransactionErrorV2::Document(failure) =
+            error
+        else {
+            panic!("{source}: expected document transaction failure");
+        };
+        let [diagnostic] = failure.diagnostics() else {
+            panic!("{source}: expected one type diagnostic");
+        };
+        assert_eq!(diagnostic.code(), code, "{source}");
     }
 }
 

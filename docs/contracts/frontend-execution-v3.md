@@ -487,6 +487,14 @@ The remaining expression shapes use these exact tags and payloads:
 
 Builtin names and operator spellings come from their closed owner registries. If an issued identity has no registered spelling, projection returns `pipeline.document.unregistered_execution_symbol` at the enclosing authored item and issues no execution document. Placeholder symbol strings are not part of the execution contract.
 
+The checked aggregate registry admits `count_distinct(value) -> Int` (builtin
+ID 22, family 17) and `array(String) -> List<String>` (builtin ID 23, family
+18). Each requires one value argument. The resolver seals their names as
+Builtin call targets and projects the list as a `Sequence` collection of
+`String`. Group partition identity and the existing canonical call and value
+encodings carry these facts to the host. The host owns row evaluation and
+ordering within the resulting sequence.
+
 `execution_operator_descriptor_v3(raw_id)` returns the canonical overload's typed
 semantic kind, ordered operand domains and result domain. The descriptor is
 derived from the existing closed type-checker registry. Unknown IDs return
