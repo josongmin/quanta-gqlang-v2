@@ -64,7 +64,9 @@ impl<'a> GroupedFilesQueryV3<'a> {
             return None;
         };
         let (group_base, group_field) = source_path(group_key, &source_alias.name)?;
-        if group_field.name != "path" {
+        // A projection resolves a visible group key before consulting the
+        // partition input. Keep these two binding identities disjoint.
+        if group_field.name != "path" || group_field.name == source_alias.name {
             return None;
         }
         let [sort] = order.keys() else {

@@ -166,6 +166,20 @@ execution or full serving memory custody.
 Producer reservations cover logical payload and the documented finite capacity
 bounds; allocator metadata and process-wide heap usage are not measured by them.
 
+### Bounded Files grouping
+
+A bare Query over the canonical workspace Files authority also supports one
+`path` partition, an explicit projection, one order key on the projected
+partition key, and a final limit. The group key retains RepoPath. Binder
+proves the scan, group and projected aliases and records the exact provisional
+partition use. Sema verifies that use and refuses catalog conflicts before
+Types resolves each single-argument builtin against the issued registry.
+The checked relation seals as Limit(Sort(Aggregate(Group(Scan)))) with the
+same source budget receipt. Array's supported result is Sequence<String>.
+The ordinary semantic constructors and planner are reused after storage
+admission. These reservations cover logical payloads, with no whole-allocator
+claim.
+
 ### Bounded scalar request entry
 
 `compile_scalar_source_with_request_owner_v3(SourceIdV2, &str,
