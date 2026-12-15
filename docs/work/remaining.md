@@ -5,7 +5,8 @@ pin are both `cd32bdd1db85895b74feecfc7a3a4000f091639a`. QGLang
 `origin/main` is `776f3c1e50803bb75142cefe2b78efcdad4b025e`. Local `main`
 is 12 commits ahead and three behind. The supplier is published on
 `codex/semantica-ci-pin-cd32bdd1` and tag `semantica-ci-pin-cd32bdd1db85`.
-The latest inspected local repair candidate is `29f49fedc9a7`. Semantica
+The supplier repair branch is `codex/dec16-qglang-ci-repair`, based on
+`29f49fedc9a7`. Semantica
 `origin/main` is `b038a01234fe34cfd52827bc5733987273cdd14b`.
 
 ## Frontend and paired acceptance
@@ -65,10 +66,14 @@ tests passed in the repair trial.
    workspace on the pinned public-API nightly.
    The repair branch updates the root lock to `serde_json 1.0.157` and fetches
    the locked workspace graph on the public-API nightly. The new advisory
-   refresh passed against both cold and warm caches. Close with hosted
-   `verify` and a successful schema-3 `just qualify-local` receipt for the
-   clean fix commit.
+   refresh passed against both cold and warm caches. Hosted run #17 on
+   `4ac4afb222c2` passed bootstrap, both Clippy checks and all 1,572 Nextest
+   cases. Its architecture gate stopped because the pinned Python 3.9.6
+   environment lacked its TOML parser. The branch now pins that dependency
+   in the CI requirements. Close with hosted `verify` and a successful
+   schema-3 `just qualify-local` receipt for the clean fix commit.
    [Hosted failure](https://circleci.com/gh/josongmin/quanta-gqlang-v2/15) ·
+   [Hosted run #17](https://circleci.com/gh/josongmin/quanta-gqlang-v2/17) ·
    [Qualification procedure](../../tools/qualification/README.md) ·
    [RustSec 0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
    [0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) ·
@@ -99,9 +104,9 @@ tests passed in the repair trial.
    `2a536eff646`. The latest retained SDK Slice attempt has zero of one
    bodies after a compile failure (`consume_work_v1`, E0599). Files replay
    with supplier `29f49fedc9a7` and consumer candidate `40f3ce230899` stopped
-   under host storage pressure with zero of four bodies. The verification owner
-   had the existing replay request on storage hold at the latest readback.
-   Reuse those requests and their frozen inputs when the owner resumes.
+   under host storage pressure with zero of four bodies. On Dec 16 the
+   verification owner resumed the same request with that frozen supplier.
+   Reuse the existing request IDs and record which supplier each run used.
    [Semantica product closeout](../../../semantica-codegraph-v2/docs/plans/dec-15-todo/tickets/gqlang-v3-product-closeout.md) ·
    [Semantica validation handoff](../../../semantica-codegraph-v2/docs/handoff/dec-15-verification.md)
 
