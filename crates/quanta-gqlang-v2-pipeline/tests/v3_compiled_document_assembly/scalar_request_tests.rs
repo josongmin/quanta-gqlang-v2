@@ -1027,6 +1027,7 @@ fn request_owned_grouped_files_seals_typed_aggregate_pipeline_v3() {
     for invalid in [
         "from files path | group by path.path | project path as path, count(path.path) as n | order by path desc | limit 1",
         "from files f | group by f.path | project path as path, array(2) as names | order by path desc | limit 1",
+        "from files f | group by f.path | project path as path, count(f.path) as n, 2 as unrelated | order by path desc | limit 1",
     ] {
         let root =
             FrontendRequestMaterializationRootV3::from_issued_sink_v3(DOC_SOURCE, invalid, &sink);

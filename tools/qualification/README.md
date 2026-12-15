@@ -76,7 +76,12 @@ bound to that CI run ID, both Cargo.lock hashes, the toolchain, and gate source;
 standalone `just external-consumer` performs its own preflight. The preflight
 is not evidence that the external consumer gate passed.
 
-`just advisory-refresh` explicitly refreshes cargo-deny's active RustSec DB.
+`just advisory-refresh` populates cargo-deny's active RustSec DB on first use.
+It then fetches the official Git HEAD, fast-forwards the clean checkout, and
+verifies the recorded fetch, revision and origin. Hosted CI prefetches the
+locked workspace graph on both MSRV and the pinned API-inventory nightly,
+plus the external fixture on MSRV.
+
 The routine `just deny` gate requires a fetch within seven days and runs with
 network disabled. It also requires the official DB commit time to be within
 seven days, so touching an old `FETCH_HEAD` cannot make an old revision fresh.
@@ -98,6 +103,12 @@ alone once after a concrete environment change, then run the full gate once to
 establish a new result. A binary timeout only proves that the process did not
 finish within its bound. It does not by itself identify dyld, host load, or
 application code as the cause.
+
+Cargo still reads `.cargo/config.toml` on the checkout's ancestor paths even
+with an isolated `CARGO_HOME`. In the December audit, a home-directory config
+selected `ld64.lld` and failed against the installed Xcode SDK before Rust test
+bodies could run. The same committed tree reached the gates in a checkout
+outside the config's ancestor path.
 
 Run
 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/qualification/tests`

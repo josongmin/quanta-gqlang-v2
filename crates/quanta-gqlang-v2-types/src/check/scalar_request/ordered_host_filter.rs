@@ -51,7 +51,15 @@ pub fn ordered_host_filter_type_storage_upper_v3(
                     bytes.checked_add(text.len())
                 }
                 ValueExprKindV1::Literal(LiteralV1::Bool(_)) => Some(bytes),
-                _ => None,
+                ValueExprKindV1::Literal(_)
+                | ValueExprKindV1::Symbol(_)
+                | ValueExprKindV1::Path(_)
+                | ValueExprKindV1::Unary(_)
+                | ValueExprKindV1::Binary(_)
+                | ValueExprKindV1::Call(_)
+                | ValueExprKindV1::Paren(_)
+                | ValueExprKindV1::Record(_)
+                | ValueExprKindV1::List(_) => None,
             })?;
     base.checked_add(
         fact_count(input)?
@@ -96,7 +104,7 @@ pub fn check_ordered_host_filter_with_request_owner_v3(
         Err(InnerError::Storage) => return Err(Error::FallibleAllocation),
         Err(InnerError::Diagnostic(diagnostic)) => {
             let mut diagnostics = Vec::<TypeDiagnosticV2>::new();
-            reserve(&mut diagnostics, 1).map_err(|_| Error::FallibleAllocation)?;
+            reserve(&mut diagnostics, 1).map_err(|_allocation| Error::FallibleAllocation)?;
             diagnostics.push(diagnostic);
             return Err(Error::Diagnostic {
                 diagnostics,

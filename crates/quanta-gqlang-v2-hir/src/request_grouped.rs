@@ -116,13 +116,20 @@ impl<'a> GroupedFilesQueryV3<'a> {
                 };
                 let partition_base = match &argument.kind {
                     ValueExprKindV1::Literal(_) => None,
-                    _ => {
+                    ValueExprKindV1::Path(_) => {
                         let (base, field) = source_path(argument, &self.source_alias.name)?;
                         if field.name != self.group_field.name {
                             return None;
                         }
                         Some(base)
                     }
+                    ValueExprKindV1::Symbol(_)
+                    | ValueExprKindV1::Unary(_)
+                    | ValueExprKindV1::Binary(_)
+                    | ValueExprKindV1::Call(_)
+                    | ValueExprKindV1::Paren(_)
+                    | ValueExprKindV1::Record(_)
+                    | ValueExprKindV1::List(_) => return None,
                 };
                 Some(GroupedFilesProjectionV3::Call {
                     call,
@@ -130,7 +137,14 @@ impl<'a> GroupedFilesQueryV3<'a> {
                     partition_base,
                 })
             }
-            _ => None,
+            ValueExprKindV1::Literal(_)
+            | ValueExprKindV1::Symbol(_)
+            | ValueExprKindV1::Path(_)
+            | ValueExprKindV1::Unary(_)
+            | ValueExprKindV1::Binary(_)
+            | ValueExprKindV1::Paren(_)
+            | ValueExprKindV1::Record(_)
+            | ValueExprKindV1::List(_) => None,
         }
     }
 }

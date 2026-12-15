@@ -547,6 +547,40 @@ class LocalGateTest(unittest.TestCase):
             with self.assertRaisesRegex(advisory_db.AdvisoryError, "official RustSec"):
                 advisory_db.state(cargo_home)
 
+    def test_advisory_refresh_fetches_warm_checkout_and_refuses_dirty_tree(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qglang-advisory-refresh-") as directory:
+            root = Path(directory)
+            origin = root / "origin"
+            origin.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=origin, check=True)
+            subprocess.run(["git", "config", "user.name", "Advisory Test"], cwd=origin, check=True)
+            subprocess.run(
+                ["git", "config", "user.email", "advisory@example.invalid"], cwd=origin, check=True
+            )
+
+            def publish(contents: str) -> str:
+                (origin / "advisory.md").write_text(contents, encoding="utf-8")
+                subprocess.run(["git", "add", "advisory.md"], cwd=origin, check=True)
+                subprocess.run(["git", "commit", "-qm", contents], cwd=origin, check=True)
+                return advisory_db.git(origin, "rev-parse", "HEAD")
+
+            first = publish("first")
+            cargo_home = root / "cargo"
+            database = cargo_home / "advisory-dbs/advisory-db-fixture"
+            database.parent.mkdir(parents=True)
+            subprocess.run(["git", "clone", "-q", str(origin), str(database)], check=True)
+            fetched = database / ".git/FETCH_HEAD"
+            self.assertFalse(fetched.exists())
+            with patch.object(advisory_db, "OFFICIAL_ORIGINS", frozenset({str(origin)})):
+                self.assertEqual(advisory_db.refresh(cargo_home)["revision"], first)
+                second = publish("second")
+                self.assertEqual(advisory_db.refresh(cargo_home)["revision"], second)
+                self.assertEqual(advisory_db.fetch_revision(fetched.read_text()), second)
+                (database / "advisory.md").write_text("local change", encoding="utf-8")
+                with self.assertRaisesRegex(advisory_db.AdvisoryError, "checkout is dirty"):
+                    advisory_db.refresh(cargo_home)
+                self.assertEqual(advisory_db.git(database, "rev-parse", "HEAD"), second)
+
     def test_deny_gate_rejects_database_change_during_scan(self) -> None:
         before = {
             "path": "/db", "origin": "https://github.com/RustSec/advisory-db",

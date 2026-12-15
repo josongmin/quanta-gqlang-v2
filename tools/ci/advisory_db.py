@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -52,7 +53,7 @@ def fetch_revision(text: str) -> str:
     return candidates[0]
 
 
-def state(cargo_home: Path, now: float = None) -> dict:
+def database_in(cargo_home: Path) -> Path:
     root = cargo_home / "advisory-dbs"
     if root.is_symlink() or not root.is_dir():
         raise AdvisoryError("cargo-deny advisory DB root is missing or redirected")
@@ -60,6 +61,49 @@ def state(cargo_home: Path, now: float = None) -> dict:
     if len(databases) != 1 or databases[0].is_symlink() or not databases[0].is_dir():
         raise AdvisoryError("expected exactly one owned cargo-deny advisory DB in %s" % root)
     database = databases[0]
+    git_dir = database / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        raise AdvisoryError("advisory DB Git directory is missing or redirected")
+    return database
+
+
+def clean_official_origin(database: Path) -> str:
+    if git(database, "status", "--porcelain=v1", "--untracked-files=all"):
+        raise AdvisoryError("advisory DB checkout is dirty")
+    # Git status may skip paths marked assume-unchanged or skip-worktree.
+    index_flags = git(database, "ls-files", "-v")
+    if any(line and line[0] != "H" for line in index_flags.splitlines()):
+        raise AdvisoryError("advisory DB index hides tracked files")
+    origin = git(database, "remote", "get-url", "origin")
+    if origin not in OFFICIAL_ORIGINS:
+        raise AdvisoryError("advisory DB origin is not the official RustSec repository")
+    return origin
+
+
+def refresh(cargo_home: Path) -> dict:
+    root = cargo_home / "advisory-dbs"
+    if root.is_symlink():
+        raise AdvisoryError("cargo-deny advisory DB root is redirected")
+    root.mkdir(parents=True, exist_ok=True)
+    # Serialize refreshes without taking cargo-deny's own initialization lock.
+    fd = os.open(root / "qglang-refresh.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not any(root.glob("advisory-db-*")):
+            subprocess.run(("cargo", "deny", "fetch", "db"), check=True, timeout=180)
+        database = database_in(cargo_home)
+        clean_official_origin(database)
+        fetched = database / ".git/FETCH_HEAD"
+        if fetched.is_symlink() or (fetched.exists() and not fetched.is_file()):
+            raise AdvisoryError("advisory DB fetch evidence is redirected")
+        git(database, "fetch", "--no-tags", "origin", "HEAD")
+        revision = fetch_revision(fetched.read_text(encoding="utf-8"))
+        git(database, "merge", "--ff-only", revision)
+        return state(cargo_home)
+
+
+def state(cargo_home: Path, now: float = None) -> dict:
+    database = database_in(cargo_home)
     fetched = database / ".git/FETCH_HEAD"
     if not fetched.is_file() or fetched.is_symlink():
         raise AdvisoryError("advisory DB fetch evidence is missing")
@@ -77,16 +121,7 @@ def state(cargo_home: Path, now: float = None) -> dict:
     revision_age = now - revision_time
     if revision_age < -300 or revision_age > MAX_FETCH_AGE_S:
         raise AdvisoryError("advisory DB revision is stale or future-dated (age_s=%d)" % revision_age)
-    if git(database, "status", "--porcelain=v1", "--untracked-files=all"):
-        raise AdvisoryError("advisory DB checkout is dirty")
-    # Git status may silently skip paths marked assume-unchanged or
-    # skip-worktree. Neither flag is valid for a trusted advisory checkout.
-    index_flags = git(database, "ls-files", "-v")
-    if any(line and line[0] != "H" for line in index_flags.splitlines()):
-        raise AdvisoryError("advisory DB index hides tracked files")
-    origin = git(database, "remote", "get-url", "origin")
-    if origin not in OFFICIAL_ORIGINS:
-        raise AdvisoryError("advisory DB origin is not the official RustSec repository")
+    origin = clean_official_origin(database)
     fetched_revision = fetch_revision(fetched.read_text(encoding="utf-8"))
     if fetched_revision != revision:
         raise AdvisoryError("advisory DB HEAD does not match the fetched revision")
@@ -100,10 +135,11 @@ def state(cargo_home: Path, now: float = None) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     cargo_home = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")))
     try:
-        observed = state(cargo_home)
+        observed = refresh(cargo_home) if args.refresh else state(cargo_home)
     except (AdvisoryError, OSError, subprocess.SubprocessError) as error:
         print("advisory DB: " + str(error), file=sys.stderr)
         return 2

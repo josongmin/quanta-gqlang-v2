@@ -3,8 +3,8 @@
 use quanta_gqlang_v2_sema::{
     CheckedLocatedSpanV2, CompositionInstanceV2, JoinModeV2, OrderKeyContractV2,
     OutputColumnOriginV2, PartitionInputBindingV2, RelationExistsPolarityV2,
-    RelationOutputContractV2, ResolvedScanSourceV2, SemanticItemIdV2, TypedBoolExprV2,
-    TypedCorrelationEdgeV2, TypedExprV2,
+    RelationOutputContractV2, ResolvedBindingKindV2, ResolvedScanSourceV2, SemanticItemIdV2,
+    TypedBoolExprV2, TypedCorrelationEdgeV2, TypedExprShapeV2, TypedExprV2,
 };
 use quanta_gqlang_v2_types::{
     AggregationClassV1, CardinalityV1, ExpressionTypeStateV2, SourceQualifiedNodeIdV2,
@@ -355,11 +355,17 @@ impl CheckedAlgebraNodeV2 {
     #[must_use]
     pub fn unary_input_v3(&self) -> Option<&Self> {
         match &self.op {
-            AlgebraOpV2::Group { input, .. }
+            AlgebraOpV2::Filter { input, .. }
+            | AlgebraOpV2::Project { input, .. }
+            | AlgebraOpV2::Group { input, .. }
             | AlgebraOpV2::Aggregate { input, .. }
             | AlgebraOpV2::Sort { input, .. }
             | AlgebraOpV2::Limit { input, .. } => Some(input),
-            _ => None,
+            AlgebraOpV2::Scan { .. }
+            | AlgebraOpV2::Join { .. }
+            | AlgebraOpV2::SemiJoin { .. }
+            | AlgebraOpV2::AntiJoin { .. }
+            | AlgebraOpV2::ExistsFilter { .. } => None,
         }
     }
 
@@ -723,16 +729,13 @@ fn op_agrees_with_output(
         AlgebraOpV2::Aggregate { input, expressions } => {
             input.family() == AlgebraFamilyV2::Group
                 && !expressions.is_empty()
-                // A sealed aggregate projection is uniform: Sema classifies
-                // every fold expression as an aggregate before the stage is
-                // sealed, so a scalar/aggregate mix is an impossible forged
-                // contract and must fail at this constructor boundary.
-                && expressions
-                    .iter()
-                    .all(|expression| {
-                        expression.aggregate_context().aggregation()
-                            == AggregationClassV1::Aggregate
-                    })
+                && expressions.iter().any(|expression| {
+                    expression.aggregate_context().aggregation() == AggregationClassV1::Aggregate
+                })
+                && expressions.iter().all(|expression| {
+                    expression.aggregate_context().aggregation() == AggregationClassV1::Aggregate
+                        || is_group_key_binding(expression, input)
+                })
                 && output.partition_keys() == input.output().partition_keys()
                 && output.cardinality() == CardinalityV1::Set
                 && output.ordering().is_empty()
@@ -773,6 +776,26 @@ pub(crate) fn scan_agrees_with_output(
             OutputColumnOriginV2::SourceField { scan_stage, .. } if *scan_stage == stage_key
         )
     })
+}
+
+fn is_group_key_binding(expression: &TypedExprV2, group: &CheckedAlgebraNodeV2) -> bool {
+    let TypedExprShapeV2::Binding(binding) = expression.shape() else {
+        return false;
+    };
+    let stage = group.stage_key();
+    binding.kind() == ResolvedBindingKindV2::Alias
+        && binding.source_id() == stage.source_id
+        && binding.target_node() == stage.node_id
+        && group
+            .output()
+            .row()
+            .fields()
+            .get(binding.ordinal())
+            .is_some_and(|field| {
+                field.name() == binding.canonical_name()
+                    && matches!(expression.type_state(), ExpressionTypeStateV2::Known(value)
+                        if value == field.value_type())
+            })
 }
 
 /// Compare already checked types, ordered expression IDs and output origins.

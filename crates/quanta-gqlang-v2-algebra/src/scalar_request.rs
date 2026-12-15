@@ -18,7 +18,10 @@ use quanta_gqlang_v2_types::{
 /// BTree provenance or issuing a detached V2 lowering product.
 pub struct AdmittedScalarAlgebraV3<'authority> {
     semantic: AdmittedScalarSemanticDocumentV3<'authority>,
-    bounded_unary: Option<(crate::CheckedAlgebraNodeV2, FrontendRetainedStoragePermitV3)>,
+    bounded_unary: Option<(
+        Box<[crate::CheckedAlgebraNodeV2; 1]>,
+        FrontendRetainedStoragePermitV3,
+    )>,
 }
 
 /// The two authenticated Query roots remain with the Composition semantic owner.
@@ -174,7 +177,10 @@ impl AdmittedScalarAlgebraV3<'_> {
     pub fn root_family_v3(&self) -> AlgebraFamilyV2 {
         self.bounded_unary
             .as_ref()
-            .map_or(AlgebraFamilyV2::Project, |(root, _)| root.family())
+            .map_or(AlgebraFamilyV2::Project, |(root, _)| {
+                let [root] = root.as_ref();
+                root.family()
+            })
     }
 
     #[must_use]
@@ -184,7 +190,10 @@ impl AdmittedScalarAlgebraV3<'_> {
 
     #[must_use]
     pub fn bounded_unary_root_v3(&self) -> Option<&crate::CheckedAlgebraNodeV2> {
-        self.bounded_unary.as_ref().map(|(root, _)| root)
+        self.bounded_unary.as_ref().map(|(root, _)| {
+            let [root] = root.as_ref();
+            root
+        })
     }
 
     #[must_use]
@@ -212,6 +221,7 @@ impl AdmittedScalarAlgebraV3<'_> {
 #[derive(Debug)]
 pub enum ScalarAlgebraRequestErrorV3 {
     Storage(FrontendStorageRefusalV3),
+    FallibleAllocation,
     UnsupportedShape,
     SemanticStepLimit,
     DemandOverflow,
@@ -382,9 +392,22 @@ pub fn lower_scalar_source_project_with_request_owner_v3<'authority>(
             .map_err(ScalarAlgebraRequestErrorV3::Storage)?;
         let lowered = crate::normalize::lower_bounded_unary_v3(&semantic)
             .map_err(|error| ScalarAlgebraRequestErrorV3::Algebra(error.kind()))?;
+        // The paid stage node bound includes the retained root slot.
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(1)
+            .map_err(|_allocation| ScalarAlgebraRequestErrorV3::FallibleAllocation)?;
+        if nodes.capacity() != 1 {
+            return Err(ScalarAlgebraRequestErrorV3::FallibleAllocation);
+        }
+        nodes.push(lowered);
+        let root = nodes
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_width| ScalarAlgebraRequestErrorV3::FallibleAllocation)?;
         return Ok(AdmittedScalarAlgebraV3 {
             semantic,
-            bounded_unary: Some((lowered, storage)),
+            bounded_unary: Some((root, storage)),
         });
     }
     let view = semantic

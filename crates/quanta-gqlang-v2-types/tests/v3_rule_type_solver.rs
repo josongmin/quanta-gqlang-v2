@@ -1353,7 +1353,8 @@ fn constructed_record_and_list_from_variable_use_the_same_closed_builtin_domain(
         Some(&ValueTypeV1::int())
     );
     let usage = proof.usage();
-    assert_eq!((usage.nodes, usage.edges, usage.steps), (15, 20, 8684));
+    // The closed builtin census includes count_distinct and the String list from array.
+    assert_eq!((usage.nodes, usage.edges, usage.steps), (15, 20, 8984));
     let exact = RuleTypeBudgetV2::try_new(usage.nodes, usage.edges, usage.steps).unwrap();
     assert_eq!(
         solve(
@@ -1507,7 +1508,7 @@ fn iterative_expected_prepass_rejects_one_over_depth_without_recursing() {
                     source_id: source(),
                     span: span(9, 10),
                 },
-                candidates: 30,
+                candidates: 31,
             }
         };
         assert_eq!(error, expected, "{error:?}");

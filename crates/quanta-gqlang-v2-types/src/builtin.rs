@@ -381,6 +381,7 @@ impl BuiltinRegistryV2 {
         let path = ValueTypeV1::scalar(crate::ScalarTyV1::Path);
         let location = ValueTypeV1::scalar(crate::ScalarTyV1::Location);
         let proof = ValueTypeV1::scalar(crate::ScalarTyV1::ProofTree);
+        let [count_distinct, array] = grouped_aggregate_builtins(aggregate)?;
         let entries = vec![
             e(
                 1,
@@ -547,25 +548,8 @@ impl BuiltinRegistryV2 {
                 fixed(vec![], ValueTypeV1::scalar(crate::ScalarTyV1::Duration)),
                 now,
             ),
-            e(
-                22,
-                17,
-                "count_distinct",
-                CallableSignatureV2::AnySingle {
-                    result: ValueTypeV1::int(),
-                },
-                aggregate,
-            ),
-            e(
-                23,
-                18,
-                "array",
-                fixed(
-                    vec![ValueTypeV1::string()],
-                    ValueTypeV1::try_list(ValueTypeV1::string())?,
-                ),
-                aggregate,
-            ),
+            count_distinct,
+            array,
         ];
         Self::try_from_entries(entries)
     }
@@ -646,6 +630,32 @@ fn domains_overlap(left: &CallableSignatureV2, right: &CallableSignatureV2) -> b
 fn fixed(params: Vec<ValueTypeV1>, result: ValueTypeV1) -> CallableSignatureV2 {
     CallableSignatureV2::Fixed { params, result }
 }
+fn grouped_aggregate_builtins(
+    aggregate: ExpressionEffectsV2,
+) -> Result<[BuiltinEntryV2; 2], TypeDiagnosticV2> {
+    Ok([
+        e(
+            22,
+            17,
+            "count_distinct",
+            CallableSignatureV2::AnySingle {
+                result: ValueTypeV1::int(),
+            },
+            aggregate,
+        ),
+        e(
+            23,
+            18,
+            "array",
+            fixed(
+                vec![ValueTypeV1::string()],
+                ValueTypeV1::try_list(ValueTypeV1::string())?,
+            ),
+            aggregate,
+        ),
+    ])
+}
+
 fn e(
     id: u32,
     family: u32,

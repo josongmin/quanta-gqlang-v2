@@ -82,7 +82,7 @@ pub(super) fn slots<T>(count: usize) -> Result<Vec<T>, Error> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(count)
-        .map_err(|_| Error::FallibleAllocation)?;
+        .map_err(|_allocation| Error::FallibleAllocation)?;
     if values.capacity() > count {
         return Err(Error::FallibleAllocation);
     }
@@ -93,7 +93,7 @@ fn name_copy(name: &str) -> Result<String, Error> {
     let mut value = String::new();
     value
         .try_reserve_exact(name.len())
-        .map_err(|_| Error::FallibleAllocation)?;
+        .map_err(|_allocation| Error::FallibleAllocation)?;
     if value.capacity() > name.len() {
         return Err(Error::FallibleAllocation);
     }

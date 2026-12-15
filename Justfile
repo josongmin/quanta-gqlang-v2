@@ -64,8 +64,7 @@ deny:
     python3 -I -S tools/ci/python_gate.py tools/ci/deny_gate.py
 
 advisory-refresh:
-    cargo deny fetch
-    python3 -I -S tools/ci/python_gate.py tools/ci/advisory_db.py
+    python3 -I -S tools/ci/python_gate.py tools/ci/advisory_db.py --refresh
 
 semgrep:
     PYTHONDONTWRITEBYTECODE=1 python3 -I -S tools/ci/python_gate.py tools/ci/unittest_gate.py tools/lint/tests 'test_semgrep_non_vacuity.py'

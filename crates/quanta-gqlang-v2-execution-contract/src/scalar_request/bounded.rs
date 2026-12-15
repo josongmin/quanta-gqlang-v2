@@ -82,7 +82,13 @@ fn payload_bytes(expr: &TypedExprV2) -> Option<usize> {
         TypedExprShapeV2::Literal(fact) => {
             let bytes = match fact {
                 TypedLiteralFactV2::Value(TypedLiteralValueV2::String(text)) => text.len(),
-                _ => 0,
+                TypedLiteralFactV2::Value(
+                    TypedLiteralValueV2::Int(_)
+                    | TypedLiteralValueV2::Float(_)
+                    | TypedLiteralValueV2::Bool(_)
+                    | TypedLiteralValueV2::Null,
+                )
+                | TypedLiteralFactV2::DeferredI128MinMagnitude => 0,
             };
             plain_value_bytes(value)?.checked_add(bytes)
         }
@@ -100,7 +106,17 @@ fn payload_bytes(expr: &TypedExprV2) -> Option<usize> {
                 .checked_add(id.name()?.len())?
                 .checked_add(schema_value_bytes(value)?)
         }
-        _ => None,
+        TypedExprShapeV2::Unary { .. }
+        | TypedExprShapeV2::Binary { .. }
+        | TypedExprShapeV2::Call { .. }
+        | TypedExprShapeV2::Paren { .. }
+        | TypedExprShapeV2::Record(_)
+        | TypedExprShapeV2::List(_)
+        | TypedExprShapeV2::BoolValue { .. }
+        | TypedExprShapeV2::Or { .. }
+        | TypedExprShapeV2::Not { .. }
+        | TypedExprShapeV2::LogicalQuantifier { .. }
+        | TypedExprShapeV2::RelationExists { .. } => None,
     }
 }
 

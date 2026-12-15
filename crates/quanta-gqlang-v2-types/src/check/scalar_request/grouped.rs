@@ -86,7 +86,7 @@ pub fn check_grouped_files_with_request_owner_v3(
     let mut diagnostics = Vec::new();
     diagnostics
         .try_reserve_exact(1)
-        .map_err(|_| Error::FallibleAllocation)?;
+        .map_err(|_allocation| Error::FallibleAllocation)?;
     if diagnostics.capacity() > 1 {
         return Err(Error::FallibleAllocation);
     }
@@ -255,7 +255,7 @@ pub(super) fn record_field(
     let location = extended
         .combined()
         .try_check_location(LocatedSpanV2 { source_id, span })
-        .map_err(|_| InnerError::UnsupportedShape)?;
+        .map_err(|_location| InnerError::UnsupportedShape)?;
     RecordFieldTypeV1::try_new(name, value_type.clone(), location).map_err(InnerError::Diagnostic)
 }
 

@@ -28,7 +28,17 @@ pub fn bounded_unary_projection_demand_v3(plan: &AdmittedScalarPlanV3<'_>) -> Re
 fn operator_demand_v3(node: &CheckedAlgebraNodeV2) -> Result<usize, Error> {
     let schema = match node.family() {
         AlgebraFamilyV2::Scan | AlgebraFamilyV2::Filter => super::field_bytes(node.output(), true)?,
-        _ => bounded::schema_projection_bytes(node.output()).ok_or(Error::UnsupportedShape)?,
+        AlgebraFamilyV2::Project
+        | AlgebraFamilyV2::Group
+        | AlgebraFamilyV2::Aggregate
+        | AlgebraFamilyV2::Sort
+        | AlgebraFamilyV2::Limit => {
+            bounded::schema_projection_bytes(node.output()).ok_or(Error::UnsupportedShape)?
+        }
+        AlgebraFamilyV2::Join
+        | AlgebraFamilyV2::SemiJoin
+        | AlgebraFamilyV2::AntiJoin
+        | AlgebraFamilyV2::ExistsFilter => return Err(Error::UnsupportedShape),
     };
     let source_bytes = match node.scan_source() {
         Some(ResolvedScanSourceV2::Relation(rel)) => rel
@@ -121,7 +131,15 @@ fn project_operator_v3(
     );
     let schema = match node.family() {
         AlgebraFamilyV2::Scan | AlgebraFamilyV2::Filter => bounded::scan_schema(node.output())?,
-        _ => bounded::grouped_schema(node.output())?,
+        AlgebraFamilyV2::Project
+        | AlgebraFamilyV2::Group
+        | AlgebraFamilyV2::Aggregate
+        | AlgebraFamilyV2::Sort
+        | AlgebraFamilyV2::Limit => bounded::grouped_schema(node.output())?,
+        AlgebraFamilyV2::Join
+        | AlgebraFamilyV2::SemiJoin
+        | AlgebraFamilyV2::AntiJoin
+        | AlgebraFamilyV2::ExistsFilter => return Err(Error::UnsupportedShape),
     };
     Ok(ExecutionRelationalOperatorV3 {
         family: node.family(),

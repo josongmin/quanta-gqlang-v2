@@ -1,45 +1,124 @@
 # Remaining work
 
-Updated: 2026-10-21. Historical Oct-10 source readback:
-`25fad76cf5b4510244157c2e009b4dc37aa958ff`.
-Current behavior belongs to source/contracts; decisions belong to ADRs. This
-index contains unfinished acceptance and a separate Proposed roadmap.
+Updated 2026-12-16. QGLang local `main` and the published Semantica supplier
+pin are both `cd32bdd1db85895b74feecfc7a3a4000f091639a`. QGLang
+`origin/main` is `776f3c1e50803bb75142cefe2b78efcdad4b025e`. Local `main`
+is 12 commits ahead and three behind. The supplier is published on
+`codex/semantica-ci-pin-cd32bdd1` and tag `semantica-ci-pin-cd32bdd1db85`.
+The latest inspected local repair candidate is `29f49fedc9a7`. Semantica
+`origin/main` is `b038a01234fe34cfd52827bc5733987273cdd14b`.
 
 ## Frontend and paired acceptance
 
-D01–D07 source work and its caller invariants are consolidated in
-[ADR-0009](../adr/0009-frontend-owner-dedup-and-execution-contract.md).
-QFC-01/03/06 are retired source tasks. QG-DIAG is the resolved
-[ADR-0008](../adr/0008-private-diagnostics-primary-location-contract.md) contract
-and is not an open repair.
+D01–D07 and QFC-01/03/06 remain closed source work. QG-DIAG is resolved.
+The published supplier includes borrowed relation reads, one-LET retention and
+mixed Scan schemas. The repair branch retains the checked Group key in a Files
+aggregate and the full ordered Host Filter tree. Those two existing owner
+tests passed in the repair trial.
+[ADR-0009](../adr/0009-frontend-owner-dedup-and-execution-contract.md) ·
+[Frontend execution contract](../contracts/frontend-execution-v3.md)
 
-- **QFC-02 / RECEIPT_DERIVED / Semantica E13:** the canonical external-workspace
-  `gqlang_v2` full revision must identify the qualified producer, including
-  execution-contract and its complete transitive source closure. The old
-  `9060e469…` observation is historical. Verify the exact clean checkout and
-  compatible consumer compile/contract-vector owner receipts together; updating
-  expected pins alone is insufficient. The Oct-21 rail reconciliation replaces
-  retired V1 witness names with their actual V3 positive/refusal owners. Full
-  installed/product gates and unrelated sibling cohorts remain separate.
-- **QFC-04/05 / RECEIPT_DERIVED:** standalone completion follows the exact current
-  committed HEAD's schema-3 receipt under `target/qualification/<HEAD>/` and
-  [qualification procedure](../../tools/qualification/README.md). Incoming
-  `25fad76…` has verified local qualification (1,529 Nextest, zero skips/leaks);
-  this documentation overlay does not inherit that clean-HEAD result.
+### Execution order
 
-The Oct-21 follow-up at `d655b752f7e28d007da9b8e40cce24814874c859`
-plus the inventoried one-LET working changes reproduced a test API mismatch,
-stale external consumer field/enum/API inventories, and raw DTO extraction through
-the shared scalar callback. The repair replaces raw lending with complete
-borrowed relation observations and migrates the existing downstream compiler;
-it must retain Host execution and canonical policy/digest/resource semantics.
-Focused execution also exposed a one-LET root policy mismatch with ordinary
-Composition planning; that policy must use the canonical retention owner and
-admit its storage before birth. These obligations belong to QFC-04/05 and the
-existing QFC-02 paired consumer acceptance, not a new V4 implementation queue.
-Final standalone status remains derived from the exact current HEAD receipt;
-paired status additionally requires the compatible consumer proof and pin.
-Paired/product proof and Proposed V4 are separate scopes.
+1. **QFC-04/05 · Supplier build and policy.** On clean `cd32bdd1`,
+   `just qualify-local` stops at `clippy-current` with wildcard enum match
+   errors in `request_grouped.rs` at lines 119 and 133. Direct `just nextest`
+   stops before any body at Sema `E0599` on `typed.facts.len()`. The existing
+   local repair commits are `9f2cb846eff3` (import `TypeFactsReaderV3`) and
+   `29f49fedc9a7` (execution field imports and path/binding checks). On the
+   latter, `cargo +1.81.0 check --workspace --all-targets --locked --offline`
+   passed. `just nextest` executed 1,572 cases with 1,567 passing and five
+   failing. Keep the wildcard-enum lint and enumerate the intended refusals.
+   The repair trial passed all five previously failing cases. Keep them in the same supplier qualification:
+
+   - `request_owned_ordered_host_filter_seals_exact_conjunction_and_sort_binding_v3`.
+     The old borrowed DTO lost the Project child. The repaired Algebra
+     read carries both `Project` and `Filter` into execution projection and
+     its shared storage census. The owner test verifies the complete tree,
+     predicate closure, order identity, and refund. [Algebra child read](../../crates/quanta-gqlang-v2-algebra/src/node.rs#L353) ·
+     [Execution projection](../../crates/quanta-gqlang-v2-execution-contract/src/scalar_request/bounded_unary.rs#L98)
+   - `request_owned_grouped_files_seals_typed_aggregate_pipeline_v3`.
+     The old projection constructor rejected the scalar partition key
+     beside six aggregate calls. The repair admits only a checked alias
+     from the Group's own frame, with exact source, stage, ordinal, name
+     and type. The existing test checks shape, order, and final refund. [Projection constructor](../../crates/quanta-gqlang-v2-algebra/src/normalize.rs#L537) ·
+     [Aggregate contract](../../crates/quanta-gqlang-v2-algebra/src/node.rs#L723)
+   - `request_policy_clone_refuses_tree_backing_and_non_expression_columns`.
+     The fixture explicitly constructs tree backing. The generic provenance
+     constructor stores a singleton inline. [Sema constructor](../../crates/quanta-gqlang-v2-sema/src/relation.rs#L113) ·
+     [Sema test](../../crates/quanta-gqlang-v2-sema/src/relation/tests.rs#L75)
+   - `constructed_record_and_list_from_variable_use_the_same_closed_builtin_domain`
+     and `iterative_expected_prepass_rejects_one_over_depth_without_recursing`.
+     Pins the aggregate-expanded candidate domain at 31 and one fixture's
+     solver work at 8,984 steps. The exact and one-short checks remain. [Types solver tests](../../crates/quanta-gqlang-v2-types/tests/v3_rule_type_solver.rs#L1355)
+
+   Integrate the repaired supplier while preserving the three remote README
+   and banner commits. [Grouped HIR owner](../../crates/quanta-gqlang-v2-hir/src/request_grouped.rs#L105) ·
+   [Sema materialization owner](../../crates/quanta-gqlang-v2-sema/src/document/body_materialization/bounded_unary.rs#L55)
+
+2. **QFC-04/05 · Hosted bootstrap and dependency policy · open.** CircleCI
+   `verify` on `cd32bdd1` failed at `advisory-refresh` with missing
+   `.git/FETCH_HEAD`. Cold and warm probes passed the existing verifier after
+   a real fetch from the official RustSec origin and fast-forward to the
+   fetched HEAD. Preserve origin, age, clean tree and revision checks.
+   Prefetch each locked graph for the appropriate toolchain, including the
+   workspace on the pinned public-API nightly.
+   The repair branch updates the root lock to `serde_json 1.0.157` and fetches
+   the locked workspace graph on the public-API nightly. The new advisory
+   refresh passed against both cold and warm caches. Close with hosted
+   `verify` and a successful schema-3 `just qualify-local` receipt for the
+   clean fix commit.
+   [Hosted failure](https://circleci.com/gh/josongmin/quanta-gqlang-v2/15) ·
+   [Qualification procedure](../../tools/qualification/README.md) ·
+   [RustSec 0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
+   [0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) ·
+   [0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html)
+
+3. **QFC-02 · Semantica E13 and product receipts · open.** Semantica moved
+   the CI pin to `cd32bdd1` in `142dea8f113` and integrated named-symbol
+   relation and grouped Files routes. The old `3328ad8d` Binder refusal is
+   historical. The current pin builds red. Reuse the existing paired repairs
+   and advance the pin to the repaired supplier together with the consumer
+   closure. Verify locked resolution and the actual consumer. The two owned
+   DTO payloads use boxed singleton arrays. Borrowed reads and canonical bytes
+   retain their shape and encoding.
+   [Semantica pin](../../../semantica-codegraph-v2/tools/ci/contracts/external-rust-workspaces-v1.toml#L12) ·
+   [DTO owner](../../crates/quanta-gqlang-v2-execution-contract/src/vocabulary.rs#L97)
+
+   Run `bash tools/ci/gates/gate-gqlang-v2-semantica-closeout.sh --ticket M23-120`
+   for static cutover. For the paired owner, acquire actual
+   `quanta-runtime-public-ingress-surface` receipts on the same tuple for the
+   composition golden vector, the issued Host Filter/Project result and final
+   refund, and the mixed-schema Effect metadata/foreign-invocation witness.
+   Use the execution feature for the Host witnesses.
+   [Paired owner gate](../../../semantica-codegraph-v2/tools/ci/gates/gate-gqlang-v2-semantica-closeout.sh)
+
+   The product owner already has required requests for GQL-E2E-03/04 and
+   QGL-10A/B/C. All five Casectl evidence link lists are empty at the audited
+   Semantica HEAD. The QGL-10A public foreign-closure refusal is in
+   `2a536eff646`. The latest retained SDK Slice attempt has zero of one
+   bodies after a compile failure (`consume_work_v1`, E0599). Files replay
+   with supplier `29f49fedc9a7` and consumer candidate `40f3ce230899` stopped
+   under host storage pressure with zero of four bodies. The verification owner
+   had the existing replay request on storage hold at the latest readback.
+   Reuse those requests and their frozen inputs when the owner resumes.
+   [Semantica product closeout](../../../semantica-codegraph-v2/docs/plans/dec-15-todo/tickets/gqlang-v3-product-closeout.md) ·
+   [Semantica validation handoff](../../../semantica-codegraph-v2/docs/handoff/dec-15-verification.md)
+
+### V3 behavior outside the bounded profile
+
+- CLI `query` and diagnostics stdio perform open analysis. The facade provides
+  the closed compiler. Semantica owns Host execution.
+- The ordinary closed compiler handles general relational Limit. The
+  request owner has explicit Limit routes for the specific grouped Files and
+  ordered Host Filter forms. The simple Project/Scan path refuses `WHERE true`,
+  consecutive `WHERE`, and arbitrary Limit placement.
+- The frontend uses `Int(i128)`. Semantica checks `i64` when lowering
+  relation literals and returns `ExpressionUnsupported` outside that range.
+  Extending serving range requires a physical value and rowset contract.
+- `RULE` reaches type checking, stratification and planning. V3 reserves
+  its execution tag. Authored result shapes parse and format, and Sema issues
+  a typed refusal at closed compile. [V3 contract](../contracts/frontend-execution-v3.md).
 
 ## Downstream owner and source boundary
 
@@ -51,8 +130,8 @@ retain their write/handback boundaries; old A/B/C schedules grant no new writers
 
 Read-only committed Semantica `7836ed9c03e98126f2dece066c7814de3027bfaf`
 contains all ten recorded R356 postimages byte-for-byte, also matching live paths.
-The old ten-path “uncommitted/not integrated” claim is retired. This is exact
-source integration only; no new Rust/QBC/runtime/product execution occurred here.
+The ten-path finding was closed by exact source integration. The original check
+was limited to source readback.
 [ADR-0005](../adr/0005-substrate-reuse-and-consumer-projection.md#r356-source-integration-readback--2026-10-10)
 retains that observation. Other current implementation gaps must be checked at
 the compiled-map owner before assignment; historical WIP/error counts are not
@@ -60,9 +139,9 @@ current defect counts.
 
 ## Substrate verification
 
-The original 18 IDs and recorded states are carried forward below. Their closure
-still needs current compatible owner evidence; this table does not requalify old
-passes or classify every downstream task as missing implementation.
+The original 18 IDs and states below are a historical downstream inventory.
+Use the active Semantica owner and its current source receipts for status and
+assignment. The QGLang audit did not rerun these lanes.
 D4/D5-CUSTODY is scoped accepted in ADR-0005 and is not reopened. Execution
 oracles and source-freeze rules are in the [proof handoff](substrate-repair-checkpoints-2026-10-07.md).
 

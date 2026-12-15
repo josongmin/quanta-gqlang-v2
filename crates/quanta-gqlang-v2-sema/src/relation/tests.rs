@@ -73,7 +73,7 @@ fn request_policy_clone_refuses_tree_backing_and_non_expression_columns() -> Res
         Some(std::mem::size_of::<OutputColumnContractV2>() + 5 + 4)
     );
     let tree = build(
-        OutputProvenanceV2::new([source.clone()]),
+        OutputProvenanceV2(ProvenanceStorageV2::Set([source.clone()].into())),
         OutputColumnOriginV2::Expression(key),
     )?;
     assert_eq!(

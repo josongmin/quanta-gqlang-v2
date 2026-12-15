@@ -218,8 +218,15 @@ nested Optional/Collection child before its first DTO birth. Optional and
 Collection children use a boxed one-element array so the pinned stable compiler
 can create them through fallible, exact-capacity Vec storage without unsafe code.
 Their public borrowed value reads and canonical ValueType tags/bytes are
-unchanged; Rust DTO constructors supply `Box::new([child])`. The one-LET
-Composition subset retains its existing scalar-only source contract.
+unchanged. The owned Rust enum payloads changed from `Box<ExecutionValueTypeV3>`
+to `Box<[ExecutionValueTypeV3; 1]>`. Callers constructing a DTO directly supply
+`Box::new([child])`. Borrowed-shape callers retain the same variant payloads.
+The one-LET Composition subset retains its scalar-only source contract.
+
+The bounded Filter accepts a non-negative `Int` literal representable as
+`i128`, subject to the checked comparison type. A consumer can enforce a
+narrower accepted range. Semantica's V3 physical relation planner checks an
+`i64` conversion and returns `ExpressionUnsupported` outside that range.
 
 `ParsedRequestSourceV3::root_family_v3` classifies the retained parser owner
 without another parse or reservation.
@@ -596,11 +603,12 @@ and the schema-8 golden domain. This is one unambiguous extension of the same
 canonical encoder; no alternate digest, parser, provider grant or runtime authority
 is introduced. Runtime admission must require a count exactly on Limit nodes.
 
-This source contract does not expand a bounded request subset by itself. Its
-existing Source/Project-only producers continue to refuse a Limit root until the
-same request owner admits its actual semantic, plan and execution births. Runtime
-selection, typed Host producer/generation/provider custody, V1 caller retirement,
-and compiler/test/runtime qualification are separate coupled gates.
+The ordinary closed compiler seals this stage. The request compiler routes a
+final Limit through the [bounded Files grouping](#bounded-files-grouping) and
+[bounded ordered Host filter](#bounded-ordered-host-filter) profiles.
+Each profile admits semantic, plan, and execution storage for its specific tree.
+Other Limit shapes return the owning stage's typed refusal. Runtime selection,
+provider custody, and qualification require their own evidence.
 
 The existing relational order key retains source `nulls first` or `nulls last`
 independently of `asc`/`desc`. An omitted policy remains `Last`. The canonical

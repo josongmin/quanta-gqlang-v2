@@ -281,10 +281,16 @@ impl AdmittedScalarPlanV3<'_> {
     }
 
     #[must_use]
-    pub const fn policy_node_count_v3(&self) -> usize {
+    pub const fn policy_node_count_v3(&self) -> u32 {
         match &self.policy {
-            PlanPolicyV2::Relational { nodes, .. } => *nodes as usize,
-            _ => 0,
+            PlanPolicyV2::Relational { nodes, .. } => *nodes,
+            PlanPolicyV2::Command(_)
+            | PlanPolicyV2::Graph(_)
+            | PlanPolicyV2::Check(_)
+            | PlanPolicyV2::Presentation(_)
+            | PlanPolicyV2::Rule(_)
+            | PlanPolicyV2::MetaRequireCertified
+            | PlanPolicyV2::Composition(_) => 0,
         }
     }
 

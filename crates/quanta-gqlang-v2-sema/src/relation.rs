@@ -319,7 +319,9 @@ impl RelationOutputContractV2 {
                     .checked_add(source_bytes)?
                     .checked_add(field_name.len()),
                 OutputColumnOriginV2::Expression(_) => Some(bytes),
-                _ => None,
+                OutputColumnOriginV2::SourceField { .. } | OutputColumnOriginV2::Generated(_) => {
+                    None
+                }
             }
         })
     }
