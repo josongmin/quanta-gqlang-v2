@@ -2,7 +2,8 @@
 
 use super::{
     project_scalar_plan, ExecutionCompositionBindingV3, ExecutionExpressionV3, ExecutionFamilyV3,
-    ExecutionItemV3, ExecutionRelationV3, ExecutionRelationalOperatorV3,
+    ExecutionFieldV3, ExecutionItemV3, ExecutionRecordFieldV3, ExecutionRelationV3,
+    ExecutionRelationalOperatorV3,
 };
 use quanta_gqlang_v2_sema::{
     ExpressionTypeStateV2, ResolvedScanSourceV2, ScalarSourceProjectReadV3, ScalarTyV1,
@@ -274,15 +275,21 @@ fn project_expression_storage_bytes(
         {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         }
-        let TypedExprShapeV2::Path { base, .. } = expr.shape() else {
+        let TypedExprShapeV2::Path { base, segments } = expr.shape() else {
+            return Err(ScalarProjectionFailureV3::UnsupportedShape);
+        };
+        let [segment] = segments.as_slice() else {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         };
         let base_expr = read
             .expression_v3(*base)
             .ok_or(ScalarProjectionFailureV3::UnsupportedShape)?;
-        if base_expr.key() != *base || !matches!(base_expr.shape(), TypedExprShapeV2::Binding(_)) {
+        if base_expr.key() != *base {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         }
+        let TypedExprShapeV2::Binding(binding) = base_expr.shape() else {
+            return Err(ScalarProjectionFailureV3::UnsupportedShape);
+        };
         let ExpressionTypeStateV2::Known(base_value) = base_expr.type_state() else {
             return Err(ScalarProjectionFailureV3::UnsupportedShape);
         };
