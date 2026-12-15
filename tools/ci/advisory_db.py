@@ -29,10 +29,21 @@ def advisory_identity(observed: Mapping[str, object]) -> tuple:
     return tuple(observed.get(key) for key in ADVISORY_IDENTITY_KEYS)
 
 
+def advisory_env() -> dict:
+    # CI checkout configuration may rewrite GitHub URLs for deploy-key access.
+    # The advisory database uses the public RustSec HTTPS origin.
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith("GIT_CONFIG")
+    }
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
+
+
 def git(database: Path, *args: str) -> str:
     result = subprocess.run(
         ("git", "-C", str(database), *args),
-        capture_output=True, text=True, check=False, timeout=30,
+        capture_output=True, text=True, check=False, timeout=30, env=advisory_env(),
     )
     if result.returncode:
         raise AdvisoryError("cannot inspect advisory DB: " + result.stderr.strip())
@@ -90,7 +101,9 @@ def refresh(cargo_home: Path) -> dict:
     with os.fdopen(fd, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not any(root.glob("advisory-db-*")):
-            subprocess.run(("cargo", "deny", "fetch", "db"), check=True, timeout=180)
+            subprocess.run(
+                ("cargo", "deny", "fetch", "db"), check=True, timeout=180, env=advisory_env(),
+            )
         database = database_in(cargo_home)
         clean_official_origin(database)
         fetched = database / ".git/FETCH_HEAD"

@@ -571,7 +571,13 @@ class LocalGateTest(unittest.TestCase):
             subprocess.run(["git", "clone", "-q", str(origin), str(database)], check=True)
             fetched = database / ".git/FETCH_HEAD"
             self.assertFalse(fetched.exists())
-            with patch.object(advisory_db, "OFFICIAL_ORIGINS", frozenset({str(origin)})):
+            global_config = root / "global.gitconfig"
+            subprocess.run(
+                ["git", "config", "--file", str(global_config),
+                 "url.https://example.invalid/.insteadOf", str(origin)], check=True,
+            )
+            with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)}), \
+                 patch.object(advisory_db, "OFFICIAL_ORIGINS", frozenset({str(origin)})):
                 self.assertEqual(advisory_db.refresh(cargo_home)["revision"], first)
                 second = publish("second")
                 self.assertEqual(advisory_db.refresh(cargo_home)["revision"], second)
