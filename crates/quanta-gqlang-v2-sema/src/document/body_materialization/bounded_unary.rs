@@ -10,6 +10,7 @@ use super::{
 use crate::document::{
     document_failure, location, materialize_relation, ViewMaterializationInputsV2,
 };
+use quanta_gqlang_v2_types::TypeFactsReaderV3;
 use std::{collections::BTreeMap, mem::size_of};
 
 pub(super) fn scan_materialization_bytes_v3(
