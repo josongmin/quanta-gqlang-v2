@@ -1,10 +1,13 @@
-//! Bounded, concurrently drained child processes for shipped-binary tests.
+//! Time- and size-bounded child capture for shipped-binary tests.
 //! Cleanup kills and reaps the direct child; it does not promise descendant cleanup.
 
 use std::io::{self, Read, Write};
 use std::process::{Child, Output};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+// Allow two maximum-size default diagnostics responses and their NDJSON delimiters.
+const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024 + 2;
 
 struct ReapedChild(Child);
 
@@ -16,13 +19,25 @@ impl Drop for ReapedChild {
     }
 }
 
+pub(crate) fn read_bounded_output(mut pipe: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let limit = u64::try_from(limit).map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    pipe.by_ref().take(limit).read_to_end(&mut bytes)?;
+    match pipe.read_exact(&mut [0]) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(bytes),
+        Err(error) => Err(error),
+        Ok(()) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "binary child exceeded its per-stream output capture limit",
+        )),
+    }
+}
+
 fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<io::Result<Vec<u8>>> {
     let (sender, receiver) = mpsc::channel();
-    if let Some(mut pipe) = pipe {
+    if let Some(pipe) = pipe {
         drop(std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
-            drop(sender.send(result));
+            drop(sender.send(read_bounded_output(pipe, MAX_CAPTURE_BYTES)));
         }));
     } else {
         drop(sender.send(Ok(Vec::new())));

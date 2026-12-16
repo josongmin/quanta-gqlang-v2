@@ -6,6 +6,17 @@
 #[path = "../../../tools/test_support/process.rs"]
 mod process;
 
+#[test]
+fn output_capture_admits_exact_bytes_and_rejects_one_over() {
+    let payload = b"capture";
+    let exact = process::read_bounded_output(payload.as_slice(), payload.len())
+        .expect("capture at the exact limit");
+    assert_eq!(exact, payload);
+    let error = process::read_bounded_output(payload.as_slice(), payload.len() - 1)
+        .expect_err("one more byte must refuse capture");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+}
+
 #[cfg(unix)]
 mod unix {
     use std::io;

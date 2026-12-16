@@ -12,8 +12,7 @@ use quanta_gqlang_v2_hir::{
 };
 use quanta_gqlang_v2_surface::{
     format_document, format_item, lex, parse_document, parse_expr, parse_predicate, parse_program,
-    try_format_item, ParseDiagnosticV1, ParsedDocumentV1, ParsedProgramV1, SurfaceItemV1,
-    TokenKindV1, TokenV1,
+    try_format_item, ParseDiagnosticV1, ParsedProgramV1, SurfaceItemV1, TokenKindV1, TokenV1,
 };
 
 /// Bounded config so the adversarial rails stay fast in CI.
@@ -206,18 +205,6 @@ fn program_witness(
 ) -> Result<String, ParseDiagnosticV1> {
     match r {
         Ok(p) => Ok(format_item(&p.item.to_program_item())),
-        Err(e) => Err(e.clone()),
-    }
-}
-
-fn document_witness(
-    r: &Result<ParsedDocumentV1, ParseDiagnosticV1>,
-) -> Result<String, ParseDiagnosticV1> {
-    match r {
-        Ok(d) => {
-            let items: Vec<_> = d.items.iter().map(SurfaceItemV1::to_program_item).collect();
-            Ok(format_document(&items))
-        }
         Err(e) => Err(e.clone()),
     }
 }
@@ -425,38 +412,6 @@ proptest! {
     #![proptest_config(cfg())]
 
     #[test]
-    fn arbitrary_program_has_bounded_diagnostic_or_integrity_checked_hir(s in arb_program_source()) {
-        match parse_program(&s, &HirBuilderV1::new()) {
-            Ok(parsed) => {
-                prop_assert_eq!(parsed.source_len, s.len());
-                let item = parsed.item.to_program_item();
-                let checked = check_tree(HirRootRefV1::Item(&item), s.len());
-                prop_assert!(checked.is_ok(), "accepted source has invalid HIR: {s:?}: {checked:?}");
-            }
-            Err(diagnostic) => diagnostic_invariants(&s, &diagnostic)?,
-        }
-    }
-
-    #[test]
-    fn arbitrary_document_has_bounded_diagnostic_or_integrity_checked_hir(s in arb_document_source()) {
-        match parse_document(&s, &HirBuilderV1::new()) {
-            Ok(parsed) => {
-                // The caller-visible source length is part of the accepted result,
-                // not just an input we re-derive.
-                prop_assert_eq!(parsed.source_len, s.len());
-                let document = HirDocumentV1 {
-                    source_id: SourceIdV2::from_raw(0),
-                    source_len: parsed.source_len,
-                    items: parsed.items.into_iter().map(SurfaceItemV1::into_program_item).collect(),
-                };
-                let checked = check_document_v2(&document);
-                prop_assert!(checked.is_ok(), "accepted document has invalid HIR: {s:?}: {checked:?}");
-            }
-            Err(diagnostic) => diagnostic_invariants(&s, &diagnostic)?,
-        }
-    }
-
-    #[test]
     fn arbitrary_expression_and_predicate_diagnostics_are_source_bounded(s in arb_program_source()) {
         // Every branch asserts: an accepted result must carry integrity-checked
         // HIR, and a rejected one must carry a source-bounded diagnostic. No
@@ -487,31 +442,12 @@ proptest! {
 proptest! {
     #![proptest_config(cfg())]
 
-    /// `parse_program(s)` twice yields an identical witness for any `s`.
-    #[test]
-    fn parse_program_is_deterministic(s in arb_program_source()) {
-        let a = parse_program(&s, &HirBuilderV1::new());
-        let b = parse_program(&s, &HirBuilderV1::new());
-        // Full structural equality, not only the id/span-free witness: a reused
-        // builder that leaks node ids between parses must fail here.
-        prop_assert_eq!(&a, &b);
-        prop_assert_eq!(program_witness(&a), program_witness(&b));
-    }
-
     #[test]
     fn parse_program_is_deterministic_any(s in arb_any_string()) {
         let a = parse_program(&s, &HirBuilderV1::new());
         let b = parse_program(&s, &HirBuilderV1::new());
         prop_assert_eq!(&a, &b);
         prop_assert_eq!(program_witness(&a), program_witness(&b));
-    }
-
-    #[test]
-    fn parse_document_is_deterministic(s in arb_document_source()) {
-        let a = parse_document(&s, &HirBuilderV1::new());
-        let b = parse_document(&s, &HirBuilderV1::new());
-        prop_assert_eq!(&a, &b);
-        prop_assert_eq!(document_witness(&a), document_witness(&b));
     }
 
 }
@@ -526,16 +462,22 @@ proptest! {
     /// text. Also format is idempotent: format(format(x)) == format(x).
     #[test]
     fn parse_program_round_trips_and_is_idempotent(s in arb_program_source()) {
+        let parsed = parse_program(&s, &HirBuilderV1::new());
+        // Full result equality pins IDs, spans, and typed diagnostics.
+        prop_assert_eq!(&parsed, &parse_program(&s, &HirBuilderV1::new()));
         // Rejected inputs still assert the diagnostic bound, so a case is never a
         // silent no-op; accepted inputs assert the full round-trip.
-        let parsed = match parse_program(&s, &HirBuilderV1::new()) {
+        let parsed = match parsed {
             Ok(parsed) => parsed,
             Err(diagnostic) => {
                 diagnostic_invariants(&s, &diagnostic)?;
                 return Ok(());
             }
         };
+        prop_assert_eq!(parsed.source_len, s.len());
         let item = parsed.item.into_program_item();
+        let checked = check_tree(HirRootRefV1::Item(&item), s.len());
+        prop_assert!(checked.is_ok(), "accepted source has invalid HIR: {s:?}: {checked:?}");
         let canon = format_item(&item);
         prop_assert_eq!(
             try_format_item(&item),
@@ -564,14 +506,24 @@ proptest! {
     /// -> format unchanged.
     #[test]
     fn parse_document_round_trips_and_is_idempotent(s in arb_document_source()) {
-        let parsed = match parse_document(&s, &HirBuilderV1::new()) {
+        let parsed = parse_document(&s, &HirBuilderV1::new());
+        prop_assert_eq!(&parsed, &parse_document(&s, &HirBuilderV1::new()));
+        let parsed = match parsed {
             Ok(parsed) => parsed,
             Err(diagnostic) => {
                 diagnostic_invariants(&s, &diagnostic)?;
                 return Ok(());
             }
         };
-        let items: Vec<_> = parsed.items.into_iter().map(SurfaceItemV1::into_program_item).collect();
+        prop_assert_eq!(parsed.source_len, s.len());
+        let document = HirDocumentV1 {
+            source_id: SourceIdV2::from_raw(0),
+            source_len: parsed.source_len,
+            items: parsed.items.into_iter().map(SurfaceItemV1::into_program_item).collect(),
+        };
+        let checked = check_document_v2(&document);
+        prop_assert!(checked.is_ok(), "accepted document has invalid HIR: {s:?}: {checked:?}");
+        let items = document.items;
         let canon = format_document(&items);
 
         let reparsed = parse_document(&canon, &HirBuilderV1::new());
