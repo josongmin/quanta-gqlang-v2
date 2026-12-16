@@ -10,9 +10,10 @@ use quanta_gqlang_v2_types::CardinalityV1;
 use quanta_gqlang_v2_types::{
     check_scalar_projection_with_request_owner_v3, scalar_projection_type_storage_upper_v3,
     AdmittedBuiltinRegistryV3, BuiltinRegistryV2, DeferredRelationRowFieldInputV2,
-    DeferredRelationRowInputV2, ExpressionTypeKernelV2, RecordFieldTypeV1, RecordTypeV1,
-    RelationRowFieldSourceV2, ResolvedTypeInputEntryV2, ResolvedTypeInputValueV2,
-    ResolvedTypeInputsV2, SourceQualifiedNodeIdV2, TypeFactsReaderV3, ValueTypeV1,
+    DeferredRelationRowInputV2, ExpressionTypeKernelV2, ExpressionTypeStateV2, RecordFieldTypeV1,
+    RecordTypeV1, RelationRowFieldSourceV2, ResolvedTypeInputEntryV2, ResolvedTypeInputValueV2,
+    ResolvedTypeInputsV2, ScalarProjectionCheckRequestErrorV3, SourceQualifiedNodeIdV2,
+    TypeFactsReaderV3, ValueTypeV1,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -52,11 +53,22 @@ impl FrontendRequestStorageSinkV3 for Sink {
 }
 
 #[test]
-fn finite_request_scalar_projection_matches_legacy_owner_for_one_and_nine_fields() {
-    for count in [1_usize, 9] {
-        compare_projection(count, false);
-    }
-    compare_projection(1, true);
+fn finite_request_scalar_projection_preserves_authored_facts_and_matches_ordinary_kernel() {
+    let input_types = [
+        ValueTypeV1::int(),
+        ValueTypeV1::string(),
+        ValueTypeV1::bool(),
+        ValueTypeV1::bool(),
+        ValueTypeV1::string(),
+        ValueTypeV1::int(),
+        ValueTypeV1::string(),
+        ValueTypeV1::int(),
+        ValueTypeV1::bool(),
+    ];
+    let single_field = input_types.get(..1).unwrap();
+    compare_projection(single_field, false);
+    compare_projection(&input_types, false);
+    compare_projection(single_field, true);
 }
 
 const HOST_FIELDS: [(&str, bool, bool); 9] = [
@@ -264,8 +276,11 @@ fn nine_field_host_scan_preserves_optional_sequence_but_only_selects_scalar() {
             drop(request);
         } else {
             assert!(
-                result.is_err(),
-                "selected Optional/Sequence must remain non-scalar"
+                matches!(
+                    result,
+                    Err(ScalarProjectionCheckRequestErrorV3::UnsupportedShape)
+                ),
+                "{selected}: selecting a non-scalar field must reject as unsupported shape"
             );
             drop(parent);
         }
@@ -273,7 +288,8 @@ fn nine_field_host_scan_preserves_optional_sequence_but_only_selects_scalar() {
     }
 }
 
-fn compare_projection(count: usize, bare_query: bool) {
+fn compare_projection(input_types: &[ValueTypeV1], bare_query: bool) {
+    let count = input_types.len();
     let source = "x".repeat(512);
     let source_id = SourceIdV2::from_raw(u32::try_from(count).unwrap());
     let builder = HirBuilderV1::new();
@@ -342,9 +358,11 @@ fn compare_projection(count: usize, bare_query: bool) {
             span: SpanV1::new(15, 17),
         })
         .unwrap();
-    let fields: Vec<_> = (0..count)
-        .map(|index| {
-            RecordFieldTypeV1::try_new(&format!("f{index}"), ValueTypeV1::int(), location.clone())
+    let fields = input_types
+        .iter()
+        .enumerate()
+        .map(|(index, value_type)| {
+            RecordFieldTypeV1::try_new(&format!("f{index}"), value_type.clone(), location.clone())
                 .unwrap()
         })
         .collect();
@@ -380,13 +398,38 @@ fn compare_projection(count: usize, bare_query: bool) {
     )
     .unwrap();
     let key = |node_id| SourceQualifiedNodeIdV2 { source_id, node_id };
-    let source_fields = (0..count)
-        .map(|index| {
+    assert_eq!(request.relation_row_count(), 2);
+    assert_eq!(request.len(), 2 * count);
+    assert_eq!(request.relation_row(key(source_id_node)), Some(&row));
+    let projected = request.relation_row(key(project_id)).unwrap();
+    assert_eq!(projected.fields().len(), count);
+    let record_state = ExpressionTypeStateV2::Known(ValueTypeV1::try_record(row.clone()).unwrap());
+    for (ordinal, (output, expected_type)) in projected
+        .fields()
+        .iter()
+        .zip(input_types.iter().rev())
+        .enumerate()
+    {
+        assert_eq!(output.name(), format!("o{}", count - 1 - ordinal));
+        assert_eq!(output.value_type(), expected_type);
+        let path_fact = request.get(key(*path_ids.get(ordinal).unwrap())).unwrap();
+        assert_eq!(
+            path_fact.state,
+            ExpressionTypeStateV2::Known(expected_type.clone())
+        );
+        let base_fact = request.get(key(*base_ids.get(ordinal).unwrap())).unwrap();
+        assert_eq!(base_fact.state, record_state);
+    }
+
+    let source_fields = input_types
+        .iter()
+        .enumerate()
+        .map(|(index, value_type)| {
             DeferredRelationRowFieldInputV2::new(
                 index,
                 format!("f{index}"),
                 location.clone(),
-                RelationRowFieldSourceV2::Known(ValueTypeV1::int()),
+                RelationRowFieldSourceV2::Known(value_type.clone()),
             )
         })
         .collect();
@@ -405,11 +448,7 @@ fn compare_projection(count: usize, bare_query: bool) {
         .iter()
         .map(|node_id| ResolvedTypeInputEntryV2 {
             key: key(*node_id),
-            value: ResolvedTypeInputValueV2::Binding(
-                quanta_gqlang_v2_types::ExpressionTypeStateV2::Known(
-                    ValueTypeV1::try_record(row.clone()).unwrap(),
-                ),
-            ),
+            value: ResolvedTypeInputValueV2::Binding(record_state.clone()),
         })
         .collect();
     let rows = vec![
@@ -419,22 +458,22 @@ fn compare_projection(count: usize, bare_query: bool) {
     let inputs =
         ResolvedTypeInputsV2::try_new(checked.as_checked(), &extended, entries, Vec::new(), rows)
             .unwrap();
-    let legacy = ExpressionTypeKernelV2::try_closed()
+    let ordinary = ExpressionTypeKernelV2::try_closed()
         .unwrap()
         .check_document(&inputs)
         .unwrap();
-    assert_eq!(request.relation_row_count(), legacy.relation_row_count());
+    assert_eq!(request.relation_row_count(), ordinary.relation_row_count());
     assert_eq!(
         request.relation_row(key(source_id_node)),
-        legacy.relation_row(key(source_id_node))
+        ordinary.relation_row(key(source_id_node))
     );
     assert_eq!(
         request.relation_row(key(project_id)),
-        legacy.relation_row(key(project_id))
+        ordinary.relation_row(key(project_id))
     );
-    assert_eq!(request.len(), legacy.len());
+    assert_eq!(request.len(), ordinary.len());
     for node_id in base_ids.into_iter().chain(path_ids) {
-        assert_eq!(request.get(key(node_id)), legacy.get(key(node_id)));
+        assert_eq!(request.get(key(node_id)), ordinary.get(key(node_id)));
     }
     if count == 1 && !bare_query {
         check_owner_refusals(
@@ -442,7 +481,7 @@ fn compare_projection(count: usize, bare_query: bool) {
         );
     }
     drop(inputs);
-    drop(legacy);
+    drop(ordinary);
     drop(parent);
     assert!(ledger.live.load(Ordering::SeqCst) > 0);
     drop(request);

@@ -886,16 +886,20 @@ mod lexical_owner_tests {
     )]
 
     use super::*;
+    use crate::lexer::TokenV1;
     use crate::materialization::FrontendLexicalHostCeilingV1;
+    use quanta_gqlang_v2_hir::SpanV1;
+
+    // SHOW MODELS consists of two identifier tokens and EOF, even with padding.
+    const SHOW_MODELS_LEXICAL_BYTES: usize =
+        std::mem::size_of::<Vec<TokenV1>>() + 3 * std::mem::size_of::<TokenV1>() + 4 + 6;
 
     #[test]
     fn parsed_hir_retains_lexical_permit_until_owner_drop() {
         let source_id = SourceIdV2::from_raw(31);
         let source = String::from("show models");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_demand = crate::lexer::census_lexical_materialization_v1(&source, &budget)
-            .expect("source-derived census")
-            .logical_bytes();
+        let lexical_demand = SHOW_MODELS_LEXICAL_BYTES;
         let parser_demand =
             std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
         let hir_demand =
@@ -925,9 +929,7 @@ mod lexical_owner_tests {
         let source_id = SourceIdV2::from_raw(33);
         let source = String::from("show models");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = crate::lexer::census_lexical_materialization_v1(&source, &budget)
-            .expect("source-derived lexical census")
-            .logical_bytes();
+        let lexical_bytes = SHOW_MODELS_LEXICAL_BYTES;
         let parser_bytes =
             std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
         let hir_bytes =
@@ -949,11 +951,9 @@ mod lexical_owner_tests {
     #[test]
     fn show_box_one_byte_short_rejects_before_box_birth_and_releases_prior_permits() {
         let source_id = SourceIdV2::from_raw(37);
-        let source = String::from("show models");
+        let source = String::from(" show models ");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = crate::lexer::census_lexical_materialization_v1(&source, &budget)
-            .expect("source-derived lexical census")
-            .logical_bytes();
+        let lexical_bytes = SHOW_MODELS_LEXICAL_BYTES;
         let parser_bytes =
             std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
         let show_box_bytes = std::mem::size_of::<quanta_gqlang_v2_hir::PresentationHirV1>();
@@ -966,6 +966,7 @@ mod lexical_owner_tests {
             .err()
             .expect("SHOW box must reject before birth");
         assert_eq!(error.code, ParseErrorCodeV1::ResourceExhausted);
+        assert_eq!(error.span, SpanV1::new(1, 12));
         assert_eq!(root.live_bytes_v1(), 0);
     }
 
@@ -991,9 +992,9 @@ mod lexical_owner_tests {
         let source_id = SourceIdV2::from_raw(35);
         let source = String::from("describe model::foo");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = crate::lexer::census_lexical_materialization_v1(&source, &budget)
-            .expect("source-derived lexical census")
-            .logical_bytes();
+        // Three identifiers, two colons, and EOF. Only identifiers own bytes.
+        let lexical_bytes =
+            std::mem::size_of::<Vec<TokenV1>>() + 6 * std::mem::size_of::<TokenV1>() + 8 + 5 + 3;
         let parser_bytes =
             std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
         let hir_bytes =
@@ -1028,6 +1029,7 @@ mod lexical_owner_tests {
                 .err()
                 .expect("reference copy must reject before String birth");
         assert_eq!(error.code, ParseErrorCodeV1::ResourceExhausted);
+        assert_eq!(error.span, SpanV1::new(16, 19));
         assert_eq!(short.live_bytes_v1(), 0);
     }
 
@@ -1036,9 +1038,7 @@ mod lexical_owner_tests {
         let source_id = SourceIdV2::from_raw(32);
         let source = String::from("show models");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = crate::lexer::census_lexical_materialization_v1(&source, &budget)
-            .expect("source-derived lexical census")
-            .logical_bytes();
+        let lexical_bytes = SHOW_MODELS_LEXICAL_BYTES;
         let item_bytes =
             std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
         let total = u64::try_from(lexical_bytes + item_bytes).expect("logical demand fits u64");
