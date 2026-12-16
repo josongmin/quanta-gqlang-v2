@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 from pathlib import Path
+from subprocess import CompletedProcess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.process_guard import ProcessTimeoutError, run_bounded  # noqa: E402
@@ -119,21 +119,28 @@ def validate_ast(expected_scanned: set[str]) -> None:
             )
 
 
-def main() -> int:
-    executable = ["semgrep"] if shutil.which("semgrep") else ["python3", "-m", "semgrep"]
-    command = executable + [
+def scan(root: Path, *targets: str, timeout_s: float) -> CompletedProcess[str]:
+    """Run the pinned native CLI with an explicit root for anchored rule paths."""
+    root = root.resolve()
+    # The default 1.157 dispatch can exec the Python frontend, loading its
+    # full command tree even for a local scan with metrics disabled.
+    command = [
+        "semgrep",
+        "--experimental",
+        "--project-root", str(root),
         "--config", str(CONFIG),
         "--json",
         "--quiet",
         "--metrics=off",
         "--disable-version-check",
-        "crates",
-        EXPECTED_PATH,
+        *targets,
     ]
+    return run_bounded(command, cwd=root, timeout_s=timeout_s, capture_output=True, text=True)
+
+
+def main() -> int:
     try:
-        result = run_bounded(
-            command, cwd=ROOT, timeout_s=300, capture_output=True, text=True
-        )
+        result = scan(ROOT, "crates", EXPECTED_PATH, timeout_s=300)
         if result.returncode:
             raise SemgrepGateError(
                 "Semgrep exited %d: %s" % (result.returncode, (result.stderr or "").strip())
