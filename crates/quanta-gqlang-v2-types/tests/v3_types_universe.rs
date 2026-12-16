@@ -98,56 +98,53 @@ fn finite_float_normalizes_signed_zero_and_orders_deterministically() {
 }
 
 #[test]
-fn relation_catalog_rejects_duplicate_name_and_structured_id() {
-    let row = RecordTypeV1::try_new(vec![]).unwrap();
-    let registry = SourceRegistryViewV2::try_new(vec![SourceRegistrationV2 {
-        source_id: SourceIdV2::from_raw(1),
-        source_len: 10,
-    }])
-    .unwrap();
-    let namespace = ProvenanceNamespaceV2::try_new("host", checked(&registry, 1, 0)).unwrap();
-    let source = RelationSourceInputV2 {
-        authority: quanta_gqlang_v2_types::RelationAuthorityV2::Host,
-        provenance_namespace: namespace.clone(),
+fn relation_catalog_distinguishes_duplicate_id_from_duplicate_lookup_name() {
+    let registry = type_registry();
+    let first = RelationSourceInputV2 {
+        authority: RelationAuthorityV2::Host,
+        provenance_namespace: ProvenanceNamespaceV2::try_new("host", checked(&registry, 1, 0))
+            .unwrap(),
         qualified_name: "pkg::users".into(),
         lookup_name: "users".into(),
-        row: row.clone(),
+        row: RecordTypeV1::try_new(vec![]).unwrap(),
         cardinality: CardinalityV1::Set,
-        provenance: "catalog".into(),
+        provenance: "original".into(),
         location: checked(&registry, 1, 0),
         host_binding_identity: None,
     };
-    let duplicate = RelationSourceInputV2 {
-        authority: quanta_gqlang_v2_types::RelationAuthorityV2::Host,
-        provenance_namespace: namespace,
-        qualified_name: "pkg::users".into(),
-        lookup_name: "users".into(),
-        row,
-        cardinality: CardinalityV1::Set,
-        provenance: "catalog".into(),
-        location: checked(&registry, 1, 2),
-        host_binding_identity: None,
-    };
-    let structured_duplicate = RelationSourceInputV2 {
-        lookup_name: "people".into(),
-        ..source.clone()
-    };
-    assert_eq!(
-        RelationCatalogV2::try_new(
-            vec![source.clone(), structured_duplicate],
-            &registry,
-            authority_budget()
-        )
-        .unwrap_err()
-        .code(),
-        "types.duplicate_relation_source_id"
-    );
-    assert_eq!(
-        RelationCatalogV2::try_new(vec![source, duplicate], &registry, authority_budget())
-            .unwrap_err()
-            .code(),
-        "types.duplicate_relation_source"
-    );
+    let cases = [
+        (
+            "same ID only",
+            "pkg::users",
+            "people",
+            "types.duplicate_relation_source_id",
+        ),
+        (
+            "same lookup only",
+            "pkg::people",
+            "users",
+            "types.duplicate_relation_source",
+        ),
+        (
+            "both collide",
+            "pkg::users",
+            "users",
+            "types.duplicate_relation_source",
+        ),
+    ];
+    for (case, qualified_name, lookup_name, expected_code) in cases {
+        let second = RelationSourceInputV2 {
+            qualified_name: qualified_name.into(),
+            lookup_name: lookup_name.into(),
+            provenance: "duplicate".into(),
+            location: checked(&registry, 1, 2),
+            ..first.clone()
+        };
+        let diagnostic =
+            RelationCatalogV2::try_new(vec![first.clone(), second], &registry, authority_budget())
+                .unwrap_err();
+        assert_eq!(diagnostic.code(), expected_code, "{case}");
+    }
 }
 
 fn workspace_files_input(
@@ -549,41 +546,6 @@ fn semantic_type_order_and_hash_ignore_construction_locations() {
         "hash identity must ignore construction locations"
     );
     assert_eq!(BTreeSet::from([left, right]).len(), 1);
-}
-
-#[test]
-fn relation_catalog_distinguishes_duplicate_id_from_duplicate_lookup_name() {
-    let registry = type_registry();
-    let namespace = ProvenanceNamespaceV2::try_new("host", checked(&registry, 1, 0)).unwrap();
-    let row = RecordTypeV1::try_new(vec![]).unwrap();
-    let first = RelationSourceInputV2 {
-        authority: quanta_gqlang_v2_types::RelationAuthorityV2::Host,
-        provenance_namespace: namespace.clone(),
-        qualified_name: "pkg::users".into(),
-        lookup_name: "users".into(),
-        row: row.clone(),
-        cardinality: CardinalityV1::Set,
-        provenance: "one".into(),
-        location: checked(&registry, 1, 0),
-        host_binding_identity: None,
-    };
-    let same_id = RelationSourceInputV2 {
-        authority: quanta_gqlang_v2_types::RelationAuthorityV2::Host,
-        provenance_namespace: namespace,
-        qualified_name: "pkg::users".into(),
-        lookup_name: "people".into(),
-        row,
-        cardinality: CardinalityV1::Set,
-        provenance: "two".into(),
-        location: checked(&registry, 1, 2),
-        host_binding_identity: None,
-    };
-    assert_eq!(
-        RelationCatalogV2::try_new(vec![first, same_id], &registry, authority_budget())
-            .unwrap_err()
-            .code(),
-        "types.duplicate_relation_source_id"
-    );
 }
 
 #[test]
