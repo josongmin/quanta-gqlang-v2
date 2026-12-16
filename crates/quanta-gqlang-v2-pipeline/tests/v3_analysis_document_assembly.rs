@@ -367,6 +367,32 @@ fn rename_command_without_symbol_target_authority_is_incomplete() {
 }
 
 #[test]
+fn invalid_rename_replacement_rejects_before_open_authority_classification() {
+    let source = r#"rename symbol.one to "bad\nname" | phase=preview | snapshot="snap-7""#;
+    for authority in [
+        OpenAnalysisAuthorityV2::try_standard_v2().expect("standard open authority"),
+        complete_open_authority(),
+    ] {
+        let error = analyze_source_document_v2(DOC_SOURCE, source, &authority)
+            .expect_err("a control character is invalid without symbol authority");
+        let FrontendTransactionErrorV2::Document(failure) = error else {
+            panic!("the invalid token has a source-anchored diagnostic");
+        };
+        let [diagnostic] = failure.diagnostics() else {
+            panic!("one diagnostic identifies the invalid replacement");
+        };
+        assert_eq!(diagnostic.code(), "surface.parse.unsupported_construct");
+        assert_eq!(
+            diagnostic.primary(),
+            LocatedSpanV2 {
+                source_id: DOC_SOURCE,
+                span: SpanV1::new(21, 32),
+            }
+        );
+    }
+}
+
+#[test]
 fn owner_stage_failure_blocks_the_item_without_failing_the_document() {
     let over = forged_small_receipt_relation_chain_document_v2(SMALL_BUDGET_MAX_SEMANTIC_STEPS)
         .expect("over-limit chain builds");

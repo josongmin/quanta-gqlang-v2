@@ -209,8 +209,7 @@ fn resolve_rename_command(
             .as_ref()
             .is_some_and(|value| !value.is_empty()),
     };
-    if command.new_name.is_empty()
-        || command.new_name.chars().any(char::is_control)
+    if !quanta_gqlang_v2_hir::RenameCommandHirV3::valid_replacement_name(&command.new_name)
         || command.expected_snapshot.is_empty()
         || !valid_phase_token
     {

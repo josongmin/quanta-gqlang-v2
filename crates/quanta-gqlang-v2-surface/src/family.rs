@@ -38,7 +38,7 @@ use quanta_gqlang_v2_hir::{
     CompositionBodyV1, CompositionProducerV1, ConfirmModeV1, DetectionModeV1, EmitModeV1,
     EvidenceModeV1, ExplainHirV1, GraphConstraintsV1, GraphDirectionV1, GraphEndpointsV1,
     GraphQueryHirV1, GraphQueryKindV1, GraphRefV1, PresentationKindV1, ProgramItemHirV1,
-    RenamePhaseV3, SampleHirV1, TruthModeV1,
+    RenameCommandHirV3, RenamePhaseV3, SampleHirV1, TruthModeV1,
 };
 
 mod catalog;
@@ -325,12 +325,13 @@ fn parse_rename(
     let target = parse_ref(cur, source, "a closed symbol selector")?;
     cur.expect_keyword("to", "'to' after a rename target")?;
     let (new_name, name_span) = expect_string(cur, "a quoted replacement name")?;
-    if new_name.is_empty() {
-        return Err(reject(
-            cur,
-            name_span,
-            "rename replacement must not be empty",
-        ));
+    if !RenameCommandHirV3::valid_replacement_name(&new_name) {
+        let message = if new_name.is_empty() {
+            "rename replacement must not be empty"
+        } else {
+            "rename replacement must not contain control characters"
+        };
+        return Err(reject(cur, name_span, message));
     }
     let mut end = name_span.end;
     let mut phase = None;

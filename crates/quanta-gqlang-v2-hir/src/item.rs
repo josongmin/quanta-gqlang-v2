@@ -171,6 +171,14 @@ pub struct RenameCommandHirV3 {
     pub preview_token: Option<String>,
 }
 
+impl RenameCommandHirV3 {
+    /// Validate the decoded replacement name independently of symbol authority.
+    #[must_use]
+    pub fn valid_replacement_name(name: &str) -> bool {
+        !name.is_empty() && !name.chars().any(char::is_control)
+    }
+}
+
 impl From<RenameCommandHirV3> for ProgramItemHirV1 {
     fn from(node: RenameCommandHirV3) -> Self {
         Self::Command(Box::new(node))
