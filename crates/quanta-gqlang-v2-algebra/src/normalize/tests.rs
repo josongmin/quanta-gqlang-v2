@@ -656,15 +656,14 @@ fn mixed_conjunction_keeps_exactly_one_residual_filter() {
     let lowered = lower_relation_item(reference.document(), reference.item_id()).unwrap();
     let root = lowered.root();
     // The residual Filter is the stage root and holds the FULL ordinary
-    // conjunction; the EXISTS lowered exactly once below it. The ordinary
-    // conjunct is the authored BoolValue fact wrapping its Bool literal.
+    // conjunction; the EXISTS lowered exactly once below it.
     assert_eq!(root.family(), AlgebraFamilyV2::Filter);
     let conjuncts = root.filter_conjuncts();
-    assert_eq!(conjuncts.len(), 1);
-    assert!(matches!(
-        conjuncts[0].expression().shape(),
+    assert_eq!(conjuncts.len(), 2);
+    assert!(conjuncts.iter().all(|conjunct| matches!(
+        conjunct.expression().shape(),
         TypedExprShapeV2::BoolValue { .. }
-    ));
+    )));
     assert_eq!(
         families_in_authoring_order(root),
         vec![

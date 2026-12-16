@@ -1264,7 +1264,13 @@ fn reference_relation_hir(
         ReferenceRelationFixtureV2::ExistsWithBoolConjunct => {
             let outer =
                 builder.relation_source("records", SpanV1::new(5, 12), None, SpanV1::new(5, 12));
-            let ordinary = builder.bool_value(
+            // Mint the trailing leaf first so expression-key order differs
+            // from authored predicate order.
+            let trailing = builder.bool_value(
+                builder.bool_lit(false, SpanV1::new(42, 47)),
+                SpanV1::new(42, 47),
+            );
+            let leading = builder.bool_value(
                 builder.bool_lit(true, SpanV1::new(17, 21)),
                 SpanV1::new(16, 21),
             );
@@ -1275,8 +1281,12 @@ fn reference_relation_hir(
                 inner,
                 SpanV1::new(24, 37),
             );
-            let both = builder.and(ordinary, exists, SpanV1::new(16, 37));
-            Ok((builder.relation_filter(outer, both, SpanV1::new(5, 37)), 40))
+            let head = builder.and(leading, exists, SpanV1::new(16, 37));
+            let predicate = builder.and(head, trailing, SpanV1::new(16, 47));
+            Ok((
+                builder.relation_filter(outer, predicate, SpanV1::new(5, 47)),
+                50,
+            ))
         }
         ReferenceRelationFixtureV2::NestedExistsTwoLevels => {
             let (filter, len) = nested_exists_hir(builder)?;

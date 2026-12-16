@@ -13,7 +13,7 @@ use quanta_gqlang_v2_sema::{
         REFERENCE_SOURCE_V2,
     },
     JoinModeV2, ResolvedBindingKindV2, ResolvedScanSourceV2, SemanticItemV2, TypedBoolExprV2,
-    TypedExprShapeV2, TypedRelationV2,
+    TypedExprShapeV2, TypedLiteralFactV2, TypedLiteralValueV2, TypedRelationV2,
 };
 
 #[test]
@@ -198,7 +198,7 @@ fn conjunctive_exists_attach_left_to_right_in_authored_order() {
 }
 
 #[test]
-fn ordinary_conjunct_survives_as_exactly_one_residual_filter() {
+fn ordinary_conjuncts_keep_authored_identity_and_order_in_one_residual_filter() {
     let reference =
         reference_relation_document_v2(ReferenceRelationFixtureV2::ExistsWithBoolConjunct).unwrap();
 
@@ -206,21 +206,43 @@ fn ordinary_conjunct_survives_as_exactly_one_residual_filter() {
     let root = lowered.root();
     assert_eq!(root.family(), AlgebraFamilyV2::Filter);
 
-    // Exactly ONE residual Filter holding the FULL ordinary conjunction
-    // (here one BoolValue leaf with its document-owned literal child).
-    let conjuncts = root.filter_conjuncts();
-    assert_eq!(conjuncts.len(), 1);
-    let TypedExprShapeV2::BoolValue { value } = conjuncts.first().unwrap().expression().shape()
-    else {
-        panic!("the residual conjunct is the authored ordinary Bool leaf");
+    // Read the two ordinary leaf identities directly from the sealed
+    // (true AND EXISTS) AND false shape, independent of the lowering walk.
+    let relation = relation_of(&reference);
+    let authored = relation.root().predicate().unwrap().expression();
+    let TypedExprShapeV2::And { lhs, rhs, .. } = authored.shape() else {
+        panic!("expected the outer authored AND");
     };
-    let child = reference.document().expression(*value).unwrap();
-    assert!(matches!(child.shape(), TypedExprShapeV2::Literal(_)));
+    let trailing = *rhs;
+    let head = reference.document().expression(*lhs).unwrap();
+    let TypedExprShapeV2::And { lhs, .. } = head.shape() else {
+        panic!("expected the authored AND with EXISTS");
+    };
+    let leading = *lhs;
+    assert!(trailing < leading, "the fixture distinguishes ID order");
+    let [left, right] = root.filter_conjuncts() else {
+        panic!("exactly two ordinary leaves survive");
+    };
+    assert_eq!(left.expression().key(), leading);
+    assert_eq!(right.expression().key(), trailing);
+    for (conjunct, expected) in [(left, true), (right, false)] {
+        let TypedExprShapeV2::BoolValue { value } = conjunct.expression().shape() else {
+            panic!("the residual conjunct is the authored ordinary Bool leaf");
+        };
+        let literal = reference.document().expression(*value).unwrap();
+        assert_eq!(
+            literal.shape(),
+            &TypedExprShapeV2::Literal(TypedLiteralFactV2::Value(TypedLiteralValueV2::Bool(
+                expected,
+            )))
+        );
+    }
 
-    // Below it: exactly one SemiJoin over the outer scan and the nested
-    // scan, with no second Filter anywhere on the spine.
+    // Below it: exactly one SemiJoin over the outer scan and the nested scan.
     let children = root.children();
-    let semi = children.first().unwrap();
+    let [semi] = children.as_slice() else {
+        panic!("the residual filter has exactly one child");
+    };
     assert_eq!(semi.family(), AlgebraFamilyV2::SemiJoin);
     assert_eq!(semi.children().len(), 2);
     assert_eq!(

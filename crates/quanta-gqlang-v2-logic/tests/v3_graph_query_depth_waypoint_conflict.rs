@@ -40,8 +40,8 @@ fn waypoint_facts(
     )
 }
 
-// `find taint a -> b | depth=5 | via=x,y | through=z`: depth AND waypoints are
-// both retained. The order of the waypoint constraints is part of the contract.
+// `find taint a -> b | depth=5 | via=y,x | through=z`: depth and waypoints are
+// both retained. Non-lexical VIA order distinguishes retention from sorting.
 #[test]
 fn taint_depth_and_waypoints_admit_with_ordered_retention() {
     let request = bounded_query(
@@ -49,8 +49,8 @@ fn taint_depth_and_waypoints_admit_with_ordered_retention() {
         vec![
             reference(GraphReferenceRoleV2::Source, "a", 5, 6),
             reference(GraphReferenceRoleV2::Sink, "b", 10, 11),
-            reference(GraphReferenceRoleV2::Via, "x", 14, 15),
-            reference(GraphReferenceRoleV2::Via, "y", 18, 19),
+            reference(GraphReferenceRoleV2::Via, "y", 14, 15),
+            reference(GraphReferenceRoleV2::Via, "x", 18, 19),
             reference(GraphReferenceRoleV2::Through, "z", 22, 23),
         ],
         5,
@@ -75,8 +75,8 @@ fn taint_depth_and_waypoints_admit_with_ordered_retention() {
     assert_eq!(
         waypoints,
         vec![
-            (GraphReferenceRoleV2::Via, Some("x"), (14, 15)),
-            (GraphReferenceRoleV2::Via, Some("y"), (18, 19)),
+            (GraphReferenceRoleV2::Via, Some("y"), (14, 15)),
+            (GraphReferenceRoleV2::Via, Some("x"), (18, 19)),
             (GraphReferenceRoleV2::Through, Some("z"), (22, 23)),
         ]
     );
