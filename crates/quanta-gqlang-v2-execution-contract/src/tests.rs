@@ -1269,36 +1269,33 @@ fn closure_collects_transitively_in_stable_identity_order() {
     let left = key(0, 3);
     let right = key(0, 5);
     let leaf = key(0, 1);
-    let children = |id: SourceQualifiedNodeIdV2| {
+    let children = |id, stack: &mut Vec<_>| {
         if id == root_key {
-            Some(vec![right, left])
+            stack.extend([right, left]);
         } else if id == left || id == right {
-            Some(vec![leaf])
-        } else if id == leaf {
-            Some(Vec::new())
-        } else {
-            None
+            stack.push(leaf);
+        } else if id != leaf {
+            return None;
         }
+        Some(())
     };
     let closed =
-        close_expression_ids(SourceIdV2::from_raw(0), &[root_key], &children).expect("closed");
+        close_expression_ids(SourceIdV2::from_raw(0), vec![root_key], children).expect("closed");
     assert_eq!(closed, vec![leaf, left, right, root_key]);
 }
 
 #[test]
 fn closure_dangling_reference_fails_closed() {
-    let children = |_: SourceQualifiedNodeIdV2| -> Option<Vec<SourceQualifiedNodeIdV2>> { None };
     assert_eq!(
-        close_expression_ids(SourceIdV2::from_raw(0), &[key(0, 1)], &children),
+        close_expression_ids(SourceIdV2::from_raw(0), vec![key(0, 1)], |_, _| None),
         Err(ExecutionClosureFailureV3::Dangling)
     );
 }
 
 #[test]
 fn closure_cross_source_reference_fails_closed() {
-    let children = |_: SourceQualifiedNodeIdV2| Some(Vec::new());
     assert_eq!(
-        close_expression_ids(SourceIdV2::from_raw(0), &[key(1, 1)], &children),
+        close_expression_ids(SourceIdV2::from_raw(0), vec![key(1, 1)], |_, _| Some(())),
         Err(ExecutionClosureFailureV3::Foreign)
     );
 }

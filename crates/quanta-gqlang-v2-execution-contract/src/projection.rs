@@ -46,10 +46,10 @@ pub fn project_relation_root(
     let projected = project_node(root);
     let mut roots = Vec::new();
     collect_operator_roots(&projected, &mut roots);
-    let closed = close_expression_ids(item_id.source_id(), &roots, &|key| {
-        document
-            .expression(key)
-            .map(|expr| shape_children(expr.shape()))
+    let closed = close_expression_ids(item_id.source_id(), roots, |key, stack| {
+        let expression = document.expression(key)?;
+        push_shape_children(expression.shape(), stack);
+        Some(())
     })?;
     let mut table = Vec::with_capacity(closed.len());
     for key in closed {
@@ -94,32 +94,31 @@ fn collect_operator_roots(
 /// Child expression identities of one checked shape. Binding shapes carry no
 /// expression children; the `RelationExists` relation root is a relation key,
 /// not an expression identity, so only its correlation references close.
-fn shape_children(shape: &TypedExprShapeV2) -> Vec<SourceQualifiedNodeIdV2> {
+fn push_shape_children(shape: &TypedExprShapeV2, stack: &mut Vec<SourceQualifiedNodeIdV2>) {
     match shape {
-        TypedExprShapeV2::Literal(_) | TypedExprShapeV2::Binding(_) => Vec::new(),
-        TypedExprShapeV2::Path { base, .. } => vec![*base],
+        TypedExprShapeV2::Literal(_) | TypedExprShapeV2::Binding(_) => {}
+        TypedExprShapeV2::Path { base, .. } => stack.push(*base),
         TypedExprShapeV2::Unary { operand, .. } | TypedExprShapeV2::Not { operand, .. } => {
-            vec![*operand]
+            stack.push(*operand);
         }
         TypedExprShapeV2::Binary { lhs, rhs, .. }
         | TypedExprShapeV2::Compare { lhs, rhs, .. }
         | TypedExprShapeV2::And { lhs, rhs, .. }
-        | TypedExprShapeV2::Or { lhs, rhs, .. } => vec![*lhs, *rhs],
-        TypedExprShapeV2::Call { arguments, .. } => arguments
-            .iter()
-            .filter_map(|argument| match argument {
+        | TypedExprShapeV2::Or { lhs, rhs, .. } => stack.extend([*lhs, *rhs]),
+        TypedExprShapeV2::Call { arguments, .. } => {
+            stack.extend(arguments.iter().filter_map(|argument| match argument {
                 TypedCallArgumentV2::Expression(id) => Some(*id),
                 TypedCallArgumentV2::Star => None,
-            })
-            .collect(),
-        TypedExprShapeV2::Paren { inner } | TypedExprShapeV2::BoolValue { value: inner } => {
-            vec![*inner]
+            }));
         }
-        TypedExprShapeV2::Record(fields) => fields.iter().map(|field| field.value()).collect(),
-        TypedExprShapeV2::List(items) => items.to_vec(),
-        TypedExprShapeV2::LogicalQuantifier { body, .. } => vec![*body],
+        TypedExprShapeV2::Paren { inner } | TypedExprShapeV2::BoolValue { value: inner } => {
+            stack.push(*inner);
+        }
+        TypedExprShapeV2::Record(fields) => stack.extend(fields.iter().map(|field| field.value())),
+        TypedExprShapeV2::List(items) => stack.extend_from_slice(items),
+        TypedExprShapeV2::LogicalQuantifier { body, .. } => stack.push(*body),
         TypedExprShapeV2::RelationExists { correlations, .. } => {
-            correlations.iter().map(|edge| edge.reference()).collect()
+            stack.extend(correlations.iter().map(|edge| edge.reference()));
         }
     }
 }
@@ -130,11 +129,10 @@ fn shape_children(shape: &TypedExprShapeV2) -> Vec<SourceQualifiedNodeIdV2> {
 /// or an identity from another source fails closed.
 pub(super) fn close_expression_ids(
     source_id: SourceIdV2,
-    roots: &[SourceQualifiedNodeIdV2],
-    children_of: &dyn Fn(SourceQualifiedNodeIdV2) -> Option<Vec<SourceQualifiedNodeIdV2>>,
+    mut stack: Vec<SourceQualifiedNodeIdV2>,
+    push_children: impl Fn(SourceQualifiedNodeIdV2, &mut Vec<SourceQualifiedNodeIdV2>) -> Option<()>,
 ) -> Result<Vec<SourceQualifiedNodeIdV2>, ExecutionClosureFailureV3> {
     let mut closed = std::collections::BTreeSet::new();
-    let mut stack: Vec<SourceQualifiedNodeIdV2> = roots.to_vec();
     while let Some(key) = stack.pop() {
         if key.source_id != source_id {
             return Err(ExecutionClosureFailureV3::Foreign);
@@ -142,10 +140,7 @@ pub(super) fn close_expression_ids(
         if !closed.insert(key) {
             continue;
         }
-        let Some(children) = children_of(key) else {
-            return Err(ExecutionClosureFailureV3::Dangling);
-        };
-        stack.extend(children);
+        push_children(key, &mut stack).ok_or(ExecutionClosureFailureV3::Dangling)?;
     }
     Ok(closed.into_iter().collect())
 }
