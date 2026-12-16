@@ -341,7 +341,7 @@ mod tests {
         let primary = span().location();
         let anchor = |message, secondary| {
             FrontendDiagnosticV2::new(
-                FrontendStageV2::Planning,
+                FrontendStageV2::Validation,
                 "pipeline.test.diagnostic",
                 FrontendSeverityV2::Error,
                 primary,
