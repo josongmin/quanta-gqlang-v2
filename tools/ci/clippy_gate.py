@@ -14,7 +14,7 @@ from tools.process_guard import ProcessTimeoutError, run_bounded  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND = (
     "cargo", "clippy", "--workspace", "--all-targets", "--locked", "--offline",
-    "--", "-D", "clippy::unused_result_ok", "-D", "warnings",
+    "--", "-D", "clippy::unused_result_ok", "-D", "clippy::too_many_lines", "-D", "warnings",
 )
 
 

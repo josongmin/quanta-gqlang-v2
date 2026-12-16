@@ -60,21 +60,41 @@ fn source_collision_is_rejected_before_body_resolution() {
 }
 
 #[test]
-fn declared_item_set_retains_authored_identity_and_checked_kind() {
+fn declared_item_index_sorts_by_identity_and_preserves_authored_order() {
     let (host, authority) = host();
-    let checked = CheckedSyntaxDocumentV2::try_from_hir(meta_document(9, 8)).unwrap();
+    let source_id = SourceIdV2::from_raw(9);
+    let early = HirNodeIdV1::from_raw(8);
+    let late = HirNodeIdV1::from_raw(3);
+    let early_span = SpanV1::new(0, 8);
+    let late_span = SpanV1::new(9, 17);
+    let checked = CheckedSyntaxDocumentV2::try_from_hir(HirDocumentV1 {
+        source_id,
+        source_len: 17,
+        items: [(early, early_span), (late, late_span)]
+            .into_iter()
+            .map(|(id, span)| {
+                ProgramItemHirV1::Meta(Box::new(MetaHirV1::new(
+                    id,
+                    span,
+                    MetaKindV1::RequireCertified,
+                )))
+            })
+            .collect(),
+    })
+    .unwrap();
     let extended = host
         .try_extend_document(SourceRegistrationV2 {
-            source_id: SourceIdV2::from_raw(9),
+            source_id,
             source_len: 17,
         })
         .unwrap();
     let declared = DeclaredDocumentV2::try_new(checked, authority.budget(), &extended).unwrap();
-    let id = SemanticItemIdV2::new(SourceIdV2::from_raw(9), HirNodeIdV1::from_raw(8));
-    assert_eq!(declared.order(), &[id]);
+    let early_id = SemanticItemIdV2::new(source_id, early);
+    let late_id = SemanticItemIdV2::new(source_id, late);
+    assert_eq!(declared.order(), &[early_id, late_id]);
     assert_eq!(
         declared.expected().collect::<Vec<_>>(),
-        vec![(id, SpanV1::new(0, 17))]
+        vec![(late_id, late_span), (early_id, early_span)]
     );
 }
 

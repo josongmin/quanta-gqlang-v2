@@ -4,21 +4,21 @@ use super::{
     algebra_transaction_error, assembly_transaction_error, canonicalize_diagnostics,
     enforce_diagnostic_limit, logic_transaction_error, planning_transaction_error, project_check,
     project_composition, project_graph_query, project_presentation, project_relation,
-    project_relation_root, AlgebraSessionV2, AnalysisDocumentV2, AnalysisItemV2, BTreeMap,
-    BTreeSet, CatalogDeclarationKindV2, CheckContractV2, CheckedCompositionPlanInputV2,
-    CompiledItemV2, CompiledRuleProgramV2, CompositionBodyPlanInputV2,
-    CompositionRelationalBodyPlanInputV2, DocumentAssemblyCodeV2, ExecutionCheckV3,
-    ExecutionClosureFailureV3, ExecutionCompositionBodyProjectionV3,
-    ExecutionCompositionProducerProjectionV3, ExecutionCompositionProjectionFailureV3,
-    ExecutionCompositionV3, ExecutionFamilyV3, ExecutionGraphQueryV3, ExecutionPresentationKindV3,
-    ExecutionProjectionV3, ExecutionRelationV3, FrontendFailureV2, FrontendTransactionErrorV2,
-    GraphQueryContractV2, LocatedSpanV2, NoPlanReasonV2, PlanOutcomeV2, PlannedItemV2,
-    PlanningDiagnosticV1, PlanningSessionV2, PresentationContractV2, ResolvedCatalogItemV2,
-    ResolvedCatalogPayloadV2, ResolvedCheckV2, ResolvedCompositionBodyV2,
-    ResolvedCompositionProducerV2, ResolvedCompositionV2, ResolvedMetaKindV2,
-    RuleProgramContractV2, RuleProgramMemberV2, SemanticDocumentV2, SemanticItemIdV2,
-    SemanticItemV2, SemanticPlanInputV2, SemanticPlanV2, SourceIdV2, SpanV1,
+    project_relation_root, AlgebraSessionV2, AnalysisDocumentV2, AnalysisItemV2, BTreeSet,
+    CatalogDeclarationKindV2, CheckContractV2, CheckedCompositionPlanInputV2, CompiledItemV2,
+    CompiledRuleProgramV2, CompositionBodyPlanInputV2, CompositionRelationalBodyPlanInputV2,
+    DocumentAssemblyCodeV2, ExecutionCheckV3, ExecutionClosureFailureV3,
+    ExecutionCompositionBodyProjectionV3, ExecutionCompositionProducerProjectionV3,
+    ExecutionCompositionProjectionFailureV3, ExecutionCompositionV3, ExecutionFamilyV3,
+    ExecutionGraphQueryV3, ExecutionPresentationKindV3, ExecutionProjectionV3, ExecutionRelationV3,
+    FrontendFailureV2, FrontendTransactionErrorV2, GraphQueryContractV2, LocatedSpanV2,
+    NoPlanReasonV2, PlanOutcomeV2, PlannedItemV2, PlanningDiagnosticV1, PlanningSessionV2,
+    PresentationContractV2, ResolvedCatalogItemV2, ResolvedCatalogPayloadV2, ResolvedCheckV2,
+    ResolvedCompositionBodyV2, ResolvedCompositionProducerV2, ResolvedCompositionV2,
+    ResolvedMetaKindV2, RuleProgramContractV2, RuleProgramMemberV2, SemanticDocumentV2,
+    SemanticItemIdV2, SemanticItemV2, SemanticPlanInputV2, SemanticPlanV2, SourceIdV2, SpanV1,
 };
+use std::collections::BTreeMap;
 
 /// The completed run of every applicable stage over one sealed document.
 pub(super) struct DocumentRunV2 {
@@ -109,11 +109,11 @@ impl DocumentRunV2 {
         let mut diagnostics = self
             .rule_blocked
             .as_ref()
-            .map(|failure| failure.diagnostics().to_vec())
+            .map(|failure| failure.diagnostics().iter().collect::<Vec<_>>())
             .unwrap_or_default();
         for item in &self.items {
             if let ItemRunV2::Blocked { failure, .. } = item {
-                diagnostics.extend(failure.diagnostics().iter().cloned());
+                diagnostics.extend(failure.diagnostics());
             }
         }
         enforce_diagnostic_limit(

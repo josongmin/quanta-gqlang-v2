@@ -9,20 +9,26 @@ from pathlib import Path
 from subprocess import CompletedProcess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.process_guard import ProcessTimeoutError, run_bounded  # noqa: E402
-from tools.lint.semantic_honesty import node_text, parser, production_nodes  # noqa: E402
-from tools.lint.rust_module_guards import module_has_attributes  # noqa: E402
-from tools.lint.size_gate import TEST_SUPPORT_ATTRIBUTES  # noqa: E402
+from tools.architecture.check_architecture import EXPECTED_WORKSPACE_MEMBERS  # noqa: E402
+from tools.process_guard import run_bounded  # noqa: E402
+from tools.lint.semantic_honesty import (  # noqa: E402
+    node_text, parser, production_nodes, significant_named_children, walk,
+)
+from tools.lint.rust_module_guards import (  # noqa: E402
+    TEST_SUPPORT, guarded_test_module_paths, validate_feature_test_support,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / ".semgrep/qglang-frontend.yml"
 RULE = "qglang-v2-no-string-typed-error-results-in-core"
 EXPECTED_PATH = "tools/lint/tests/fixtures/semgrep/%s.rs" % RULE
 EXPECTED_LINES = {1, 5, 9}
-CORE_CRATES = (
-    "algebra", "binder", "execution-contract", "hir", "logic", "modules", "pipeline", "planning",
-    "sema", "surface", "types",
-)
+# These consumers have separate adapter and public-facade contracts. Every
+# other workspace member must be scanned, including newly introduced owners.
+NON_CORE_CRATES = {
+    "quanta-gqlang-v2-cli", "quanta-gqlang-v2-conformance",
+    "quanta-gqlang-v2-diagnostics-stdio", "quanta-gqlang-v2-frontend-contract",
+}
 
 
 class SemgrepGateError(RuntimeError):
@@ -30,24 +36,23 @@ class SemgrepGateError(RuntimeError):
 
 
 def expected_paths() -> set[str]:
-    paths = {
-        str(path.relative_to(ROOT))
-        for owner in CORE_CRATES
-        for path in (ROOT / ("crates/quanta-gqlang-v2-" + owner) / "src").rglob("*.rs")
-    }
-    guard = (ROOT / "crates/quanta-gqlang-v2-sema/src/lib.rs").read_bytes()
-    if not module_has_attributes(guard, "test_support", TEST_SUPPORT_ATTRIBUTES):
-        raise SemgrepGateError("test_support exclusion lost its test-only module guard")
+    paths = set()
+    for owner in sorted(EXPECTED_WORKSPACE_MEMBERS - NON_CORE_CRATES):
+        sources = (ROOT / "crates" / owner / "src").rglob("*.rs")
+        owner_paths = {path.relative_to(ROOT).as_posix() for path in sources if path.is_file()}
+        if not owner_paths:
+            raise SemgrepGateError(f"missing Rust source inventory for workspace owner {owner}")
+        paths.update(owner_paths)
+    validate_feature_test_support(ROOT)
     paths = {
         path for path in paths
-        if path != "crates/quanta-gqlang-v2-sema/src/test_support.rs"
-        and not path.startswith("crates/quanta-gqlang-v2-sema/src/test_support/")
+        if path != TEST_SUPPORT and not path.startswith(TEST_SUPPORT.removesuffix(".rs") + "/")
     }
     paths.add(EXPECTED_PATH)
     return paths
 
 
-def validate(document: object, expected_scanned: set[str]) -> None:
+def validate(document: object, expected_scanned: set[str]) -> dict[str, set[int]]:
     if not isinstance(document, dict):
         raise SemgrepGateError("Semgrep JSON root is not an object")
     errors = document.get("errors")
@@ -66,57 +71,101 @@ def validate(document: object, expected_scanned: set[str]) -> None:
         )
     if errors:
         raise SemgrepGateError("Semgrep reported %d engine errors" % len(errors))
-    if len(results) != len(EXPECTED_LINES) or not all(isinstance(item, dict) for item in results):
-        raise SemgrepGateError(
-            "expected exactly %d positive-fixture findings, observed %d" % (len(EXPECTED_LINES), len(results))
-        )
-    lines = set()
+    production: dict[str, set[int]] = {}
+    fixture_lines = []
     for finding in results:
+        if not isinstance(finding, dict):
+            raise SemgrepGateError("Semgrep result is not an object")
         check_id, path = finding.get("check_id"), finding.get("path")
-        if not isinstance(check_id, str) or not check_id.endswith(RULE):
+        if not isinstance(check_id, str) or check_id.rsplit(".", 1)[-1] != RULE:
             raise SemgrepGateError("unexpected Semgrep rule identity")
-        if path != EXPECTED_PATH:
+        if not isinstance(path, str) or path not in expected_scanned:
             raise SemgrepGateError("unexpected Semgrep finding path: %r" % path)
         start = finding.get("start")
         line = start.get("line") if isinstance(start, dict) else None
-        if type(line) is not int:
+        if type(line) is not int or line < 1:
             raise SemgrepGateError("Semgrep finding lacks a line number")
-        lines.add(line)
-    if lines != EXPECTED_LINES:
-        raise SemgrepGateError("positive fixture coverage changed: %s" % sorted(lines))
+        if path == EXPECTED_PATH:
+            fixture_lines.append(line)
+        else:
+            production.setdefault(path, set()).add(line)
+    if sorted(fixture_lines) != sorted(EXPECTED_LINES):
+        raise SemgrepGateError("positive-fixture findings changed: %s" % sorted(fixture_lines))
+    return production
 
 
-def string_error_public_lines(source: bytes, rust_parser) -> set[int]:
+def type_name(source: bytes, node) -> str | None:
+    while node.type in {"tuple_type", "parenthesized_type"}:
+        members = significant_named_children(node)
+        if len(members) != 1 or any(child.type == "," for child in node.children):
+            return None
+        node = members[0]
+    if node.type == "type_identifier":
+        return node_text(source, node)
+    if node.type == "scoped_type_identifier":
+        name = node.child_by_field_name("name")
+        return node_text(source, name) if name is not None else None
+    return None
+
+
+def result_arguments(source: bytes, node):
+    if node is None or node.type != "generic_type":
+        return ()
+    children = significant_named_children(node)
+    if len(children) != 2 or type_name(source, children[0]) != "Result":
+        return ()
+    return significant_named_children(children[1])
+
+
+def result_error_lines(source: bytes, rust_parser, regex_hits: set[int]) -> tuple[set[int], set[int]]:
     """Classify the outer Result error type, including nested generic returns."""
     root = rust_parser.parse(source).root_node
-    lines = set()
+    if root.has_error:
+        raise SemgrepGateError("cannot classify return types in invalid Rust")
+    string_errors, inner_string_errors = set(), set()
     for node, _ in production_nodes(root, source):
         if node.type != "function_item":
             continue
         if not any(child.type == "visibility_modifier" for child in node.named_children):
             continue
-        result = node.child_by_field_name("return_type")
-        if result is None or result.type != "generic_type":
+        arguments = result_arguments(source, node.child_by_field_name("return_type"))
+        if len(arguments) != 2:
             continue
-        children = result.named_children
-        if len(children) != 2 or node_text(source, children[0]).split("::")[-1] != "Result":
-            continue
-        arguments = children[1].named_children
-        if len(arguments) == 2 and node_text(source, arguments[1]).split("::")[-1] == "String":
-            lines.add(node.start_point[0] + 1)
-    return lines
+        line = node.start_point[0] + 1
+        if type_name(source, arguments[1]) == "String":
+            string_errors.add(line)
+        elif line in regex_hits:
+            for inner in walk(arguments[0]):
+                nested = result_arguments(source, inner)
+                if len(nested) == 2 and type_name(source, nested[1]) == "String":
+                    inner_string_errors.add(line)
+                    break
+    return string_errors, inner_string_errors
 
 
-def validate_ast(expected_scanned: set[str]) -> None:
+def validate_ast(expected_scanned: set[str], production: dict[str, set[int]]) -> None:
     rust_parser = parser()
-    for path in sorted(expected_scanned):
-        lines = string_error_public_lines((ROOT / path).read_bytes(), rust_parser)
+    tests = guarded_test_module_paths(ROOT)
+    unexpected = sorted(tests & production.keys())
+    if unexpected:
+        raise SemgrepGateError(f"unexpected Semgrep findings in guarded test modules: {unexpected}")
+    for path in sorted(expected_scanned - tests):
+        hits = production.get(path, set())
+        try:
+            lines, inner_string_errors = result_error_lines((ROOT / path).read_bytes(), rust_parser, hits)
+        except SemgrepGateError as error:
+            raise SemgrepGateError(f"{path}: {error}") from error
         expected = EXPECTED_LINES if path == EXPECTED_PATH else set()
         if lines != expected:
             raise SemgrepGateError(
                 "Rust AST return-type inventory drifted at %s: expected=%s observed=%s"
                 % (path, sorted(expected), sorted(lines))
             )
+        # The regex can match an inner Result<_, String> in the success type.
+        # Only dismiss that specific false positive on the same signature line.
+        unconfirmed = hits - inner_string_errors
+        if unconfirmed:
+            raise SemgrepGateError(f"{path}: unexpected Semgrep findings at lines {sorted(unconfirmed)}")
 
 
 def scan(root: Path, *targets: str, timeout_s: float) -> CompletedProcess[str]:
@@ -140,15 +189,15 @@ def scan(root: Path, *targets: str, timeout_s: float) -> CompletedProcess[str]:
 
 def main() -> int:
     try:
+        paths = expected_paths()
         result = scan(ROOT, "crates", EXPECTED_PATH, timeout_s=300)
         if result.returncode:
             raise SemgrepGateError(
                 "Semgrep exited %d: %s" % (result.returncode, (result.stderr or "").strip())
             )
-        paths = expected_paths()
-        validate(json.loads(result.stdout or ""), paths)
-        validate_ast(paths)
-    except (OSError, ValueError, ProcessTimeoutError, SemgrepGateError) as error:
+        production = validate(json.loads(result.stdout or ""), paths)
+        validate_ast(paths, production)
+    except (OSError, ValueError, RuntimeError) as error:
         print("semgrep gate: " + str(error), file=sys.stderr)
         return 2
     print("semgrep gate passed: production=0 positive_fixture=%d rule=%s" % (len(EXPECTED_LINES), RULE))

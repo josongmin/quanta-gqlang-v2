@@ -89,6 +89,43 @@ fn assert_io_error(stderr: &str, message_prefix: &str) {
     assert_eq!(lines.next(), None, "{stderr}");
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_reports_disconnected_output_without_panicking() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    fn disconnected_pipe() -> Stdio {
+        let (writer, reader) = UnixStream::pair().expect("local stream pair");
+        drop(reader);
+        Stdio::from(OwnedFd::from(writer))
+    }
+
+    let child = Command::new(env!("CARGO_BIN_EXE_quanta-gqlang-v2-cli"))
+        .args(["fmt", "let x = 1"])
+        .stdin(Stdio::null())
+        .stdout(disconnected_pipe())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn CLI with disconnected stdout");
+    let output =
+        support::process::wait_bounded(child, None, Duration::from_secs(10)).expect("bounded CLI");
+    assert_eq!(output.status.code(), Some(1));
+    assert_io_error(&cli_stderr_v1(&output), "failed to write stdout:");
+
+    let child = Command::new(env!("CARGO_BIN_EXE_quanta-gqlang-v2-cli"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(disconnected_pipe())
+        .spawn()
+        .expect("spawn CLI with disconnected stderr");
+    let output =
+        support::process::wait_bounded(child, None, Duration::from_secs(10)).expect("bounded CLI");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+}
+
 fn assert_usage_error(args: &[&str], message: &str) {
     let output = run_cli_argv_v1(args);
     assert_eq!(output.status.code(), Some(2), "argv {args:?}");

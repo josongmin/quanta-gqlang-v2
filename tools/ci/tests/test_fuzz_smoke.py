@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import fcntl
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -37,6 +39,10 @@ class FuzzSmokeTest(unittest.TestCase):
             return CompletedProcess(command, 0, fuzz_smoke.CARGO_FUZZ + "\n")
         if command[-1] == "host-tuple":
             return CompletedProcess(command, 0, self.HOST + "\n")
+        locks = tuple(os.fstat(fd) for fd in kwargs["pass_fds"])
+        self.assertEqual(len(locks), 2)
+        for metadata, directory in zip(locks, (self.state, self.target_dir)):
+            self.assertTrue(os.path.samestat(metadata, (directory / ".qglang-fuzz-smoke.lock").stat()))
         if command[3] == "build":
             kwargs["output_file"].write(b"build output\n")
             if self.build_error == "timeout":
@@ -101,3 +107,19 @@ class FuzzSmokeTest(unittest.TestCase):
         self.assertEqual(self.calls[-1][0][3], "build")
         self.assertIn("did not produce an executable", errors.getvalue())
         self.assertFalse((self.state / "last.log").exists())
+
+    def test_busy_run_preserves_active_logs_and_refuses_before_any_command(self) -> None:
+        self.state.mkdir(parents=True)
+        self.target_dir.mkdir()
+        log = self.state / "last.log"
+        log.write_bytes(b"active campaign\n")
+        for directory in (self.state, self.target_dir):
+            with self.subTest(directory=directory):
+                with (directory / ".qglang-fuzz-smoke.lock").open("w") as lock:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    code, errors = self.run_smoke()
+                self.assertEqual(code, 2)
+                self.assertIn("another run owns", errors.getvalue())
+                self.assertEqual(self.calls, [])
+                self.assertEqual(log.read_bytes(), b"active campaign\n")
+        self.assertEqual(self.run_smoke()[0], 0)

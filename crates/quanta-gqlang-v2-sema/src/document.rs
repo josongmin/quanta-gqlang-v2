@@ -522,7 +522,7 @@ struct BodyResolutionV2 {
 }
 
 struct ViewMaterializationInputsV2<'a> {
-    source_targets: &'a [(HirNodeIdV1, ViewSourceTargetV2)],
+    source_targets: &'a BTreeMap<HirNodeIdV1, ViewSourceTargetV2<'a>>,
     outputs: &'a BTreeMap<CatalogAssetIdV2, RelationOutputContractV2>,
 }
 

@@ -91,7 +91,7 @@ pub(super) fn materialize_bounded_unary_v3<'authority>(
             &typed._extended,
             &BTreeMap::new(),
             &ViewMaterializationInputsV2 {
-                source_targets: &[],
+                source_targets: &BTreeMap::new(),
                 outputs: &BTreeMap::new(),
             },
             &mut expressions,

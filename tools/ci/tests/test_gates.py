@@ -29,6 +29,7 @@ from tools.ci.environment import (
     EnvironmentSanitizationError, isolated_cargo_home, sanitized_environment,
 )
 from tools.lint import size_gate
+from tools.lint.rust_module_guards import FEATURE_TEST_MODULES, TEST_SUPPORT, TEST_SUPPORT_OWNER
 
 
 class LocalGateTest(unittest.TestCase):
@@ -43,14 +44,15 @@ class LocalGateTest(unittest.TestCase):
         )
         findings = size_gate.evaluate(
             paths | {"crates/example/tests/missing.rs"},
-            {legacy: 1301, new: 1201}, limits,
+            {legacy: 1301, new: 1201, "crates/example/build.rs": 1}, limits,
             {legacy: 1300, "crates/example/src/removed.rs": 1500},
         )
-        self.assertEqual(len(findings), 4)
+        self.assertEqual(len(findings), 5)
         self.assertTrue(any("exceeds legacy ceiling" in item for item in findings))
         self.assertTrue(any("split the file" in item for item in findings))
         self.assertTrue(any("tokei omitted source" in item for item in findings))
         self.assertTrue(any("missing source" in item for item in findings))
+        self.assertIn("crates/example/build.rs: tokei reported a source outside the size inventory", findings)
         self.assertIn(
             "legacy exception is stale",
             size_gate.evaluate(paths, {legacy: 1200, new: 1}, limits, {legacy: 1300})[0],
@@ -59,10 +61,10 @@ class LocalGateTest(unittest.TestCase):
     def test_size_gate_rejects_unguarded_test_support(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source = root / size_gate.TEST_SUPPORT
+            source = root / TEST_SUPPORT
             source.parent.mkdir(parents=True)
             source.write_text("pub fn fixture() {}\n", encoding="utf-8")
-            owner = root / size_gate.TEST_SUPPORT_OWNER
+            owner = root / TEST_SUPPORT_OWNER
             owner.write_text("pub mod test_support;\n", encoding="utf-8")
             with self.assertRaisesRegex(size_gate.SizeGateError, "not guarded"):
                 size_gate.source_paths(root)
@@ -72,14 +74,14 @@ class LocalGateTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(size_gate.SizeGateError, "feature-test module is missing"):
                 size_gate.source_paths(root)
-            family = root / next(iter(size_gate.FEATURE_TEST_MODULES))
+            family_name = next(iter(FEATURE_TEST_MODULES))
+            family = root / family_name
             family.parent.mkdir(parents=True, exist_ok=True)
             family.write_text("pub fn family() {}\n", encoding="utf-8")
             source.write_text("mod families;\npub fn fixture() {}\n", encoding="utf-8")
             self.assertEqual(
                 size_gate.source_paths(root),
-                {size_gate.TEST_SUPPORT, size_gate.TEST_SUPPORT_OWNER,
-                 next(iter(size_gate.FEATURE_TEST_MODULES))},
+                {TEST_SUPPORT, TEST_SUPPORT_OWNER, family_name},
             )
             owner.write_text(
                 '// #[cfg(any(test, feature = "test"))] #[doc(hidden)] pub mod test_support;\n'
@@ -98,13 +100,13 @@ class LocalGateTest(unittest.TestCase):
     def test_size_gate_rejects_commented_test_module_guard(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            support = root / size_gate.TEST_SUPPORT
+            support = root / TEST_SUPPORT
             support.parent.mkdir(parents=True)
             support.write_text("mod families;\n", encoding="utf-8")
-            family = root / next(iter(size_gate.FEATURE_TEST_MODULES))
+            family = root / next(iter(FEATURE_TEST_MODULES))
             family.parent.mkdir(parents=True)
             family.write_text("pub fn fixture() {}\n", encoding="utf-8")
-            support_owner = root / size_gate.TEST_SUPPORT_OWNER
+            support_owner = root / TEST_SUPPORT_OWNER
             support_owner.write_text(
                 '#[cfg(any(test, feature = "test"))]\n#[doc(hidden)]\npub mod test_support;\n',
                 encoding="utf-8",
@@ -482,6 +484,10 @@ class LocalGateTest(unittest.TestCase):
         self.assertEqual(
             run.call_args.kwargs["env"]["RUSTUP_TOOLCHAIN"], doctor.read_lock()["clippy"]
         )
+        command = run.call_args.args[0]
+        lint = command.index("clippy::too_many_lines")
+        self.assertGreater(lint, command.index("--"))
+        self.assertEqual(command[lint - 1], "-D")
         justfile = (run_local.ROOT / "Justfile").read_text(encoding="utf-8")
         self.assertIn("clippy-current:\n    python3 -I -S tools/ci/python_gate.py tools/ci/clippy_gate.py\n", justfile)
         self.assertNotRegex(justfile, r"cargo \+\d+\.\d+\.\d+ clippy")

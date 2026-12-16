@@ -176,6 +176,19 @@ class SemanticHonestyTest(unittest.TestCase):
         self.assertIn("SH-03-negative-exit", self.rules("#[cfg(any(test, feature = \"x\"))] fn f(s: AnalysisStatusV2) { match s { AnalysisStatusV2::Incomplete => 0, _ => 1 } }"))
         self.assertIn("SH-00-parse-error", self.rules("fn f(s: AnalysisStatusV2) { match s { AnalysisStatusV2::Incomplete => "))
 
+    def test_cfg_classification_preserves_trivia_and_quoted_values(self) -> None:
+        body = "fn f(s: AnalysisStatusV2) { match s { AnalysisStatusV2::Incomplete => 0, _ => 1 } }"
+        for guard in ("#[cfg(test)] /* fixture */", "#[cfg(any(test,))]", "#![cfg(test)]"):
+            with self.subTest(guard=guard):
+                self.assertEqual(self.rules(guard + body), set())
+        for guard in (
+            '#[cfg(all(feature = "x,test,y"))]',
+            '#[cfg(all(feature = r#"x,test,y"#))]',
+            '#[cfg(all(unix /* ,test, */))]',
+        ):
+            with self.subTest(guard=guard):
+                self.assertIn("SH-03-negative-exit", self.rules(guard + body))
+
     def test_external_test_module_requires_real_owner_guard(self) -> None:
         from tools.lint.rust_module_guards import guarded_test_module_paths
 
@@ -201,6 +214,9 @@ class SemanticHonestyTest(unittest.TestCase):
                 '#[path = "plan/tests.rs"] mod tests;',
                 '// #[cfg(test)]\n#[path = "plan/tests.rs"] mod tests;',
                 '#[cfg(test)] #[path = "other.rs"] mod tests;',
+                '#[cfg(test)] #[path = "plan/te sts.rs"] mod tests;',
+                '#[cfg(test)] #[path = "plan/tests.rs"] mod tests {}',
+                '#[cfg(test)] #[path = "plan/tests.rs"] #[cfg_attr(unix, path = "other.rs")] mod tests;',
             ):
                 with self.subTest(declaration=declaration):
                     owner.write_text(declaration)
@@ -266,13 +282,13 @@ class SemanticHonestyTest(unittest.TestCase):
 
     def test_real_cli_exit_mutant(self) -> None:
         source = (ROOT / "crates/quanta-gqlang-v2-cli/src/commands/v3_query.rs").read_text()
-        mutant = source.replace("AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => 1", "AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => 0", 1)
-        self.assertIn("SH-03-negative-exit", self.rules(mutant))
-        mutant = source.replace("AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => 1", "AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => { (0) }", 1)
-        self.assertIn("SH-03-negative-exit", self.rules(mutant))
-        for zero in ("0_i32", "0x0"):
-            mutant = source.replace("AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => 1", f"AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => {zero}", 1)
-            self.assertIn("SH-03-negative-exit", self.rules(mutant))
+        arm = "AnalysisStatusV2::Incomplete | AnalysisStatusV2::Error => "
+        self.assertEqual(source.count(arm + "1,"), 1)
+        self.assertNotIn("SH-03-negative-exit", self.rules(source))
+        for zero in ("0", "{ (0) }", "0_i32", "0x0"):
+            with self.subTest(zero=zero):
+                mutant = source.replace(arm + "1,", arm + zero + ",", 1)
+                self.assertIn("SH-03-negative-exit", self.rules(mutant))
 
     def test_real_stdio_payload_mutants(self) -> None:
         source = (ROOT / "crates/quanta-gqlang-v2-diagnostics-stdio/src/handlers/v3_diagnostics.rs").read_text()

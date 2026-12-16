@@ -63,6 +63,7 @@ FINAL_DEV_EDGES = {parse_edge(edge) for edge in _POLICY["internal"]["dev"]}
 FINAL_BUILD_EDGES = {parse_edge(edge) for edge in _POLICY["internal"]["build"]}
 INTERNAL_VERSION = _POLICY["internal"]["version"]
 INTERNAL_ALLOWED_FEATURES = dict(_POLICY["internal"].get("allowed_features", {}))
+DEV_ONLY_FEATURES = _POLICY["internal"].get("dev_only_features", {})
 EXTERNAL_ALLOW = {
     kind: {
         crate: {
@@ -324,13 +325,23 @@ def check_member_manifest(
                 if name in EXPECTED_WORKSPACE_MEMBERS
                 else EXTERNAL_ALLOW.get(kind, {}).get(consumer, {}).get(name, {}).get("features", [])
             )
-            declared.setdefault(name, set()).update(allowed)
+            # Feature forwarding names a dependency, not its kind. A dev-only
+            # permission must not authorize forwarding on its normal edge.
+            if name in declared:
+                declared[name].intersection_update(allowed)
+            else:
+                declared[name] = set(allowed)
     for owner_feature, forwarded in manifest.get("features", {}).items():
         if not isinstance(forwarded, list) or not all(isinstance(item, str) for item in forwarded):
             errors.append(f"{consumer} has invalid feature definition {owner_feature}")
             continue
         for entry in forwarded:
             if "/" not in entry:
+                if entry in DEV_ONLY_FEATURES.get(consumer, ()):
+                    errors.append(
+                        f"{consumer} has feature forwarding drift in {owner_feature}: "
+                        f"{entry} is a dev-only feature"
+                    )
                 continue
             dependency, feature = entry.split("/", 1)
             dependency = dependency.removesuffix("?")

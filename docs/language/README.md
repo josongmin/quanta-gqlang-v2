@@ -197,6 +197,8 @@ CLI:
    with exit code 1
 4. rejected analysis emits canonical diagnostics and exits non-zero; a
    successful `fmt` command is not evidence of closed compilation
+5. stdout write or flush failure reports `cli.error.class=io` on stderr and
+   exits 1. A failed stderr write or flush also exits 1.
 
 Diagnostics stdio:
 
@@ -221,6 +223,11 @@ A successful response has exactly `id`, `ok`, `method`, `analysis_status`, and
 the submitted source. The analysis status may be `complete`, `incomplete`, or
 `error`; a semantic error is still a successful protocol response. A protocol
 error has `id`, `ok: false`, and `error` with `code` and `message`.
+
+The frame limit counts request bytes before JSON parsing. The response limit
+counts serialized JSON bytes before the NDJSON delimiter and stops encoding
+when the payload exceeds that limit. Oversized frames and responses emit a
+bounded error without publishing partial JSON.
 
 The semantic diagnostic owner retains sorted secondary locations, but this
 wire exports only the primary location. Authority failures use the protocol

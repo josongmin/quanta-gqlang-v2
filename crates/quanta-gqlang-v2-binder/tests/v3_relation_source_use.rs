@@ -368,11 +368,11 @@ fn graph_uses_with_one_enclosing_node_select_distinct_let_targets() {
         GraphEndpointsV1 {
             source: Some(GraphRefV1 {
                 name: "p".into(),
-                span: SpanV1::new(50, 51),
+                span: SpanV1::new(60, 61),
             }),
             sink: Some(GraphRefV1 {
                 name: "q".into(),
-                span: SpanV1::new(60, 61),
+                span: SpanV1::new(50, 51),
             }),
             ..GraphEndpointsV1::default()
         },
@@ -393,16 +393,20 @@ fn graph_uses_with_one_enclosing_node_select_distinct_let_targets() {
     let result = binder.finish();
     assert!(result.is_ok(), "{:?}", result.diagnostics());
     assert!(
-        matches!(result.target_of_use(graph_id, SpanV1::new(50, 51), "p"),
+        matches!(result.target_of_use(graph_id, SpanV1::new(60, 61), "p"),
         Some(ResolvedTargetV1::Local(binding)) if binding.identity() == (composition.id, 0))
     );
     assert!(
-        matches!(result.target_of_use(graph_id, SpanV1::new(60, 61), "q"),
+        matches!(result.target_of_use(graph_id, SpanV1::new(50, 51), "q"),
         Some(ResolvedTargetV1::Local(binding)) if binding.identity() == (composition.id, 1))
     );
     assert!(result
-        .target_of_use(graph_id, SpanV1::new(60, 61), "p")
+        .target_of_use(graph_id, SpanV1::new(50, 51), "p")
         .is_none());
+    assert!(matches!(
+        result.target_of(graph_id),
+        Some(ResolvedTargetV1::Local(binding)) if binding.identity() == (composition.id, 0)
+    ));
 }
 
 #[test]

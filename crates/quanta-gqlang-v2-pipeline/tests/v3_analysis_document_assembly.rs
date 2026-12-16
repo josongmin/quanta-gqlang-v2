@@ -206,9 +206,23 @@ fn partial_open_authority_blocks_every_item_with_unresolved_facts() {
         "a blocked analysis lists authored items in exactly the compiled source order"
     );
     assert_eq!(analyzed.unresolved().len(), 3);
-    for fact in analyzed.unresolved() {
+    for (fact, (start, end)) in analyzed
+        .unresolved()
+        .iter()
+        .zip([(0, 14), (16, 44), (46, 63)])
+    {
         assert_eq!(fact.code(), OPEN_AUTHORITY_INCOMPLETE_CODE);
         assert_eq!(fact.location().source_id, DOC_SOURCE);
+        assert_eq!(fact.location().span, SpanV1::new(start, end));
+    }
+    for diagnostic in analyzed.diagnostics().iter() {
+        assert_eq!(
+            diagnostic.primary(),
+            LocatedSpanV2 {
+                source_id: DOC_SOURCE,
+                span: SpanV1::new(0, 14),
+            }
+        );
     }
     for (index, item) in analyzed.items().iter().enumerate() {
         let codes = blocked_diagnostics(item);

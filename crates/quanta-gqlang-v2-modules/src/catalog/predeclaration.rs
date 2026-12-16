@@ -1,5 +1,6 @@
 //! Sealed local catalog IDs and locations for one document validator session.
 
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::sync::Arc;
 
 use super::{ensure_registry, DocumentCatalogAssetInputV2, PredeclaredDocumentAssetV2};
@@ -48,21 +49,8 @@ impl PredeclaredDocumentAssetsV2 {
         session: &mut ModuleBudgetSessionV2,
         session_key: Arc<DocumentSessionIdentityV2>,
     ) -> Result<Self, ModuleDiagnosticV2> {
-        Self::try_new_with_storage(inputs, source_registry, session, session_key, Vec::new())
-    }
-
-    pub(crate) fn try_new_with_storage(
-        inputs: Vec<DocumentCatalogAssetInputV2>,
-        source_registry: &SourceRegistryViewV2,
-        session: &mut ModuleBudgetSessionV2,
-        session_key: Arc<DocumentSessionIdentityV2>,
-        mut assets: Vec<(
-            CatalogAssetIdV2,
-            NamespaceKindV2,
-            CheckedLocatedSpanV2,
-            usize,
-        )>,
-    ) -> Result<Self, ModuleDiagnosticV2> {
+        // Detect duplicates in authored order, then seal them in ID order.
+        let mut by_id = BTreeMap::new();
         for (input_ordinal, asset) in inputs.into_iter().enumerate() {
             session.charge_node()?;
             session.charge_string(asset.owner_module_id.as_str())?;
@@ -74,14 +62,9 @@ impl PredeclaredDocumentAssetsV2 {
                 asset.local_name,
                 &asset.location,
             )?;
-            match assets.binary_search_by(|(candidate, _, _, _)| candidate.cmp(&id)) {
-                Ok(index) => {
-                    let Some((_, _, original, _)) = assets.get(index) else {
-                        return Err(ModuleDiagnosticV2::without_location(
-                            "modules.internal_predeclared_index_mismatch",
-                            "predeclared asset index is outside the sealed asset set",
-                        ));
-                    };
+            match by_id.entry(id) {
+                Entry::Occupied(existing) => {
+                    let (_, original, _) = existing.get();
                     return Err(ModuleDiagnosticV2::conflict(
                         "modules.duplicate_document_catalog_asset",
                         "duplicate document catalog asset",
@@ -89,14 +72,16 @@ impl PredeclaredDocumentAssetsV2 {
                         original,
                     ));
                 }
-                Err(index) => assets.insert(
-                    index,
-                    (id, asset.namespace_kind, asset.location, input_ordinal),
-                ),
+                Entry::Vacant(entry) => {
+                    entry.insert((asset.namespace_kind, asset.location, input_ordinal));
+                }
             }
         }
         Ok(Self {
-            assets,
+            assets: by_id
+                .into_iter()
+                .map(|(id, (kind, location, ordinal))| (id, kind, location, ordinal))
+                .collect(),
             session_key,
             _request_custody: None,
         })

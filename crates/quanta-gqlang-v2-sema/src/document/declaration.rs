@@ -314,8 +314,8 @@ impl SemanticItemKindV2 {
 }
 
 impl DeclaredDocumentV2 {
-    /// Predeclare all authored items, preserving original order while
-    /// rejecting duplicate semantic identities before any semantic output.
+    /// Predeclare all authored items in original order using the identities
+    /// validated by checked syntax.
     pub fn try_new(
         checked: CheckedSyntaxDocumentV2,
         budget: &FrontendBudgetV2,
@@ -476,15 +476,7 @@ impl DeclaredDocumentV2 {
                 return Err(DeclarationBuildErrorV3::ItemCensusExceeded(item.span()));
             }
             let id = SemanticItemIdV2::new(source_id, item.id());
-            match expected.binary_search_by_key(&id, |(candidate, _)| *candidate) {
-                Ok(_) => {
-                    return Err(DeclarationBuildErrorV3::DuplicateItem(item.span()));
-                }
-                Err(index) => expected.insert(
-                    index,
-                    (id, (item.span(), SemanticItemKindV2::from_hir(item))),
-                ),
-            }
+            expected.push((id, (item.span(), SemanticItemKindV2::from_hir(item))));
             order.push(id);
             expression_nodes.visit_item(item);
             if expression_nodes.exceeded {
@@ -493,6 +485,9 @@ impl DeclaredDocumentV2 {
                 ));
             }
         }
+        // Checked syntax already proves unique item IDs. Sort the index in
+        // place so out-of-order HIR never incurs repeated vector shifts.
+        expected.sort_unstable_by_key(|(id, _)| *id);
         let mut expected_expressions = expression_nodes.nodes;
         expected_expressions.sort_unstable();
         expected_expressions.dedup();

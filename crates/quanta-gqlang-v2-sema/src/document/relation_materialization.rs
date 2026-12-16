@@ -349,9 +349,7 @@ impl RelationMaterializer<'_, '_> {
         key: SourceQualifiedNodeIdV2,
         source: &quanta_gqlang_v2_hir::RelationSourceV1,
     ) -> Result<TypedRelationExprV2, FrontendFailureV2> {
-        if let Some(view) =
-            super::InlineViewPlanV2::source_target_in(self.views.source_targets, relation.id)
-        {
+        if let Some(view) = self.views.source_targets.get(&relation.id) {
             return self.materialize_view_source(relation, checked, key, source, view);
         }
         if let Some(target) = self
@@ -369,7 +367,7 @@ impl RelationMaterializer<'_, '_> {
         checked: quanta_gqlang_v2_hir::CheckedLocatedSpanV2,
         key: SourceQualifiedNodeIdV2,
         source: &quanta_gqlang_v2_hir::RelationSourceV1,
-        view: &ViewSourceTargetV2,
+        view: &ViewSourceTargetV2<'_>,
     ) -> Result<TypedRelationExprV2, FrontendFailureV2> {
         let source_id = self.source_id;
         let facts = self.facts;

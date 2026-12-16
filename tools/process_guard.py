@@ -61,6 +61,7 @@ def run_bounded(
     capture_output: bool = False,
     text: bool = False,
     output_file: Optional[IO[bytes]] = None,
+    pass_fds: tuple[int, ...] = (),
 ) -> subprocess.CompletedProcess:
     if timeout_s <= 0:
         raise ValueError("timeout_s must be positive")
@@ -75,6 +76,7 @@ def run_bounded(
         stderr=subprocess.PIPE if capture_output else subprocess.STDOUT if output_file else None,
         text=text,
         start_new_session=True,
+        pass_fds=pass_fds,
     )
     try:
         stdout, stderr = process.communicate(input=input_data, timeout=timeout_s)

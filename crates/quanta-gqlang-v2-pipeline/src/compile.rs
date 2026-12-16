@@ -39,7 +39,7 @@
 //! entry and takes the caller's checked [`FrontendBudgetV2`] because it performs
 //! no semantic traversal.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use quanta_gqlang_v2_algebra::AlgebraSessionV2;
 use quanta_gqlang_v2_logic::{GraphQueryContractV2, RuleProgramContractV2, StratificationProofV1};
@@ -732,9 +732,11 @@ impl AnalysisDocumentV2 {
                 AnalysisItemV2::Complete(_) | AnalysisItemV2::NotApplicable(_) => None,
             })
             .flatten()
-            .cloned()
             .collect::<Vec<_>>();
-        canonicalize_diagnostics(diagnostics).into_boxed_slice()
+        canonicalize_diagnostics(diagnostics)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 }
 
@@ -1357,25 +1359,12 @@ fn incomplete_open_analysis(
         })?;
     let declared = DeclaredDocumentV2::try_new(checked, authority.budget(), &extended)
         .map_err(FrontendTransactionErrorV2::from)?;
-    let spans: BTreeMap<SemanticItemIdV2, LocatedSpanV2> = declared
-        .expected()
-        .map(|(id, span)| {
-            (
-                id,
-                LocatedSpanV2 {
-                    source_id: id.source_id(),
-                    span,
-                },
-            )
-        })
-        .collect();
-    // Authored source order, not identity order: a blocked analysis must list
-    // items exactly where the closed compile lists them.
-    let known: Vec<(SemanticItemIdV2, LocatedSpanV2)> = declared
-        .order()
-        .iter()
-        .filter_map(|id| spans.get(id).map(|location| (*id, *location)))
-        .collect();
+    // Declaration checked the exact identities and retained this HIR order.
+    let authored = &declared.checked().checked().document().items;
+    let first_location = authored.first().map(|item| LocatedSpanV2 {
+        source_id,
+        span: item.span(),
+    });
     let mut missing_authority: Vec<FrontendDiagnosticV2> = Vec::new();
     for (absent, code, message) in [
         (
@@ -1397,14 +1386,14 @@ fn incomplete_open_analysis(
         if !absent {
             continue;
         }
-        let Some((_, location)) = known.first() else {
+        let Some(location) = first_location else {
             continue;
         };
         missing_authority.push(FrontendDiagnosticV2::new(
             FrontendStageV2::Declaration,
             code,
             FrontendSeverityV2::Warning,
-            *location,
+            location,
             Vec::new(),
             message,
         ));
@@ -1425,23 +1414,25 @@ fn incomplete_open_analysis(
         diagnostics.len(),
         authority.budget().max_diagnostics(),
     )?;
-    let items = known
+    let items = authored
         .iter()
         .map(|_item| AnalysisItemV2::BlockedByDiagnostics(diagnostics.clone().into_boxed_slice()))
         .collect::<Vec<_>>();
-    let unresolved = known
+    let unresolved = authored
         .iter()
-        .map(|(_, location)| {
-            UnresolvedAnalysisFactV2::new(OPEN_AUTHORITY_INCOMPLETE_CODE, *location)
+        .map(|item| {
+            UnresolvedAnalysisFactV2::new(
+                OPEN_AUTHORITY_INCOMPLETE_CODE,
+                LocatedSpanV2 {
+                    source_id,
+                    span: item.span(),
+                },
+            )
         })
         .collect::<Vec<_>>();
     Ok(AnalysisDocumentV2 {
         source_id,
-        order: known
-            .iter()
-            .map(|(id, _location)| *id)
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
+        order: declared.order().into(),
         items: items.into_boxed_slice(),
         rule_program: None,
         unresolved: unresolved.into_boxed_slice(),

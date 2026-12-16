@@ -483,12 +483,26 @@ fn topology_cycle_diagnostic_retains_storage() {
 }
 
 #[test]
-fn final_catalog_owned_proof_and_translation_budget_boundary() {
-    final_catalog_with_family_reference(true);
-    final_catalog_with_family_reference(false);
+fn final_catalog_owned_proof_and_failure_after_topology_consumption() {
+    for case in [
+        FinalCatalogCase::Admitted,
+        FinalCatalogCase::TranslationShort,
+        FinalCatalogCase::ForeignSource,
+        FinalCatalogCase::ForeignTarget,
+    ] {
+        final_catalog_with_family_reference(case);
+    }
 }
 
-fn final_catalog_with_family_reference(fund_translation: bool) {
+#[derive(Clone, Copy)]
+enum FinalCatalogCase {
+    Admitted,
+    TranslationShort,
+    ForeignSource,
+    ForeignTarget,
+}
+
+fn final_catalog_with_family_reference(outcome: FinalCatalogCase) {
     let case = TestCase::new();
     let document_id = case.document_id;
     let source = &case.source;
@@ -500,7 +514,11 @@ fn final_catalog_with_family_reference(fund_translation: bool) {
         live: AtomicU64::new(0),
         limit: AtomicU64::new(1_000_000),
     });
-    let final_sink = TestSink(final_ledger.clone());
+    let final_sink = PeakSink {
+        inner: TestSink(Arc::clone(&final_ledger)),
+        peak: AtomicU64::new(0),
+        calls: AtomicU64::new(0),
+    };
     let final_root =
         FrontendRequestMaterializationRootV3::from_issued_sink_v3(document_id, source, &final_sink);
     let mut final_permit = final_root.reserve_v3(document_id, source, 1).unwrap();
@@ -524,15 +542,60 @@ fn final_catalog_with_family_reference(fund_translation: bool) {
         namespace_kind: NamespaceKindV2::Query,
         location: location.clone(),
     });
-    let final_proofs = final_validator
-        .predeclare_assets_with_request_owner_v3(
-            final_assets,
+    let source_and_target =
+        |validator: &mut DocumentCatalogValidatorV2<'_>,
+         permit: &mut quanta_gqlang_v2_hir::FrontendRetainedStoragePermitV3| {
+            let source_proof = validator
+                .predeclare_assets_with_request_owner_v3(
+                    final_assets.clone(),
+                    &final_root,
+                    document_id,
+                    source,
+                    permit,
+                )
+                .unwrap()
+                .into_iter()
+                .find(|proof| proof.id().local_name() == "first")
+                .unwrap();
+            let target = validator
+                .resolve_reference_if_present_with_request_owner_v3(
+                    DocumentCatalogReferenceInputV2 {
+                        module_id: None,
+                        local_name: "query".to_owned(),
+                        expected_kind: NamespaceKindV2::Query,
+                        location: location.clone(),
+                    },
+                    &final_root,
+                    document_id,
+                    source,
+                    permit,
+                )
+                .unwrap()
+                .unwrap();
+            (source_proof, target)
+        };
+    let (mut source_proof, mut target) = source_and_target(&mut final_validator, &mut final_permit);
+    if matches!(
+        outcome,
+        FinalCatalogCase::ForeignSource | FinalCatalogCase::ForeignTarget
+    ) {
+        let mut foreign_validator = DocumentCatalogValidatorV2::try_new_with_request_owner_v3(
+            case.extended.clone(),
+            parts,
             &final_root,
             document_id,
             source,
             &mut final_permit,
         )
         .unwrap();
+        let (foreign_source, foreign_target) =
+            source_and_target(&mut foreign_validator, &mut final_permit);
+        if matches!(outcome, FinalCatalogCase::ForeignSource) {
+            source_proof = foreign_source;
+        } else {
+            target = foreign_target;
+        }
+    }
     let final_topology = final_validator
         .validate_view_topology_with_request_owner_v3(
             case.edges(),
@@ -541,25 +604,6 @@ fn final_catalog_with_family_reference(fund_translation: bool) {
             source,
             &final_permit,
         )
-        .unwrap();
-    let target = final_validator
-        .resolve_reference_if_present_with_request_owner_v3(
-            DocumentCatalogReferenceInputV2 {
-                module_id: None,
-                local_name: "query".to_owned(),
-                expected_kind: NamespaceKindV2::Query,
-                location: location.clone(),
-            },
-            &final_root,
-            document_id,
-            source,
-            &mut final_permit,
-        )
-        .unwrap()
-        .unwrap();
-    let source_proof = final_proofs
-        .into_iter()
-        .find(|proof| proof.id().local_name() == "first")
         .unwrap();
     let mut issued_input = case.final_input();
     issued_input
@@ -570,11 +614,12 @@ fn final_catalog_with_family_reference(fund_translation: bool) {
             target,
             location: location.clone(),
         });
-    if !fund_translation {
+    if matches!(outcome, FinalCatalogCase::TranslationShort) {
         final_ledger
             .limit
             .store(final_ledger.live.load(Ordering::SeqCst), Ordering::SeqCst);
     }
+    let calls_before = final_sink.calls.load(Ordering::SeqCst);
     let result = final_validator.validate_predeclared_with_request_owner_v3(
         final_topology,
         issued_input,
@@ -583,7 +628,7 @@ fn final_catalog_with_family_reference(fund_translation: bool) {
         source,
         &final_permit,
     );
-    if fund_translation {
+    if matches!(outcome, FinalCatalogCase::Admitted) {
         let catalog = result.unwrap();
         assert_eq!(catalog.asset_count(), 3);
         assert_eq!(catalog.dependency_count(), 2);
@@ -592,12 +637,17 @@ fn final_catalog_with_family_reference(fund_translation: bool) {
         assert!(final_ledger.live.load(Ordering::SeqCst) > 0);
         drop(catalog);
     } else {
-        assert!(matches!(
-            result,
-            Err(DocumentCatalogRequestErrorV3::Storage(
-                FrontendStorageRefusalV3::BudgetRejected
-            ))
-        ));
+        if matches!(outcome, FinalCatalogCase::TranslationShort) {
+            assert!(matches!(
+                result,
+                Err(DocumentCatalogRequestErrorV3::Storage(
+                    FrontendStorageRefusalV3::BudgetRejected
+                ))
+            ));
+        } else {
+            assert!(matches!(result, Err(DocumentCatalogRequestErrorV3::Phase)));
+            assert_eq!(final_sink.calls.load(Ordering::SeqCst), calls_before);
+        }
         final_ledger.limit.store(1_000_000, Ordering::SeqCst);
         let lookup = final_validator.resolve_reference_if_present_with_request_owner_v3(
             DocumentCatalogReferenceInputV2 {
@@ -854,6 +904,21 @@ fn final_catalog_foreign_root_refusal() {
         Err(DocumentCatalogRequestErrorV3::Storage(
             FrontendStorageRefusalV3::ForeignRequestRoot
         ))
+    ));
+    assert!(matches!(
+        foreign_final_validator.resolve_reference_if_present_with_request_owner_v3(
+            DocumentCatalogReferenceInputV2 {
+                module_id: None,
+                local_name: "first".to_owned(),
+                expected_kind: NamespaceKindV2::View,
+                location: case.location.clone(),
+            },
+            &own_final_root,
+            document_id,
+            source,
+            &mut own_final_permit,
+        ),
+        Err(DocumentReferenceRequestErrorV3::Phase)
     ));
     drop(foreign_permit);
     drop(foreign_final_proofs);

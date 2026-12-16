@@ -16,9 +16,10 @@ use quanta_gqlang_v2_hir::{
     SymbolRefV1, ValueExprHirV1, ValueExprKindV1, ViewBodyV1,
 };
 use quanta_gqlang_v2_modules::{
-    CallableKindV2, CurrentModuleSelectionInputV2, ExternalCatalogAssetInputV2,
-    ExternalCatalogPayloadInputV2, LocatedParameterInputV2, ModuleAuthorityBuilderV2, ModuleIdV2,
-    ModuleNodeInputV2, SignatureInputV2, VersionV2,
+    CallableKindV2, CatalogAssetRefInputV2, CurrentModuleSelectionInputV2,
+    ExternalCatalogAssetInputV2, ExternalCatalogPayloadInputV2, LocatedParameterInputV2,
+    ModuleAuthorityBuilderV2, ModuleDeclarationInputV2, ModuleIdV2, ModuleImportInputV2,
+    ModuleNodeInputV2, NamespaceKindV2, SignatureInputV2, VersionV2, VisibilityV2,
 };
 use quanta_gqlang_v2_sema::{
     resolve_checked_document_v2, CheckedSyntaxDocumentV2, ClosedFrontendAuthorityV2,
@@ -34,11 +35,18 @@ fn host() -> (SourceRegistryViewV2, ClosedFrontendAuthorityV2) {
     host_with_budget(FrontendBudgetV2::standard_v2().unwrap())
 }
 
+fn host_with_budget(budget: FrontendBudgetV2) -> (SourceRegistryViewV2, ClosedFrontendAuthorityV2) {
+    host_with_view_import(budget, false)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "legacy integration fixture awaits decomposition"
 )]
-fn host_with_budget(budget: FrontendBudgetV2) -> (SourceRegistryViewV2, ClosedFrontendAuthorityV2) {
+fn host_with_view_import(
+    budget: FrontendBudgetV2,
+    import_view: bool,
+) -> (SourceRegistryViewV2, ClosedFrontendAuthorityV2) {
     let host = SourceRegistryViewV2::try_new(vec![SourceRegistrationV2 {
         source_id: SourceIdV2::from_raw(1),
         source_len: 8,
@@ -110,29 +118,65 @@ fn host_with_budget(budget: FrontendBudgetV2) -> (SourceRegistryViewV2, ClosedFr
             })
             .unwrap();
     }
-    builder
-        .try_add_external(ExternalCatalogAssetInputV2 {
-            module_name: "app".into(),
-            local_name: "host_view".into(),
-            kind_token: "view".into(),
-            typed_payload: ExternalCatalogPayloadInputV2::View(
-                RelationTypeV1::try_new(
-                    RecordTypeV1::try_new(vec![RecordFieldTypeV1::try_new(
-                        "id",
-                        ValueTypeV1::int(),
-                        location.clone(),
-                    )
-                    .unwrap()])
-                    .unwrap(),
-                    CardinalityV1::Bag,
+    let external_view = ExternalCatalogAssetInputV2 {
+        module_name: "app".into(),
+        local_name: "host_view".into(),
+        kind_token: "view".into(),
+        typed_payload: ExternalCatalogPayloadInputV2::View(
+            RelationTypeV1::try_new(
+                RecordTypeV1::try_new(vec![RecordFieldTypeV1::try_new(
+                    "id",
+                    ValueTypeV1::int(),
+                    location.clone(),
                 )
+                .unwrap()])
                 .unwrap(),
-            ),
-            provenance: "host".into(),
-            location: location.clone(),
-            dependencies: Vec::new(),
-        })
-        .unwrap();
+                CardinalityV1::Bag,
+            )
+            .unwrap(),
+        ),
+        provenance: "host".into(),
+        location: location.clone(),
+        dependencies: Vec::new(),
+    };
+    if import_view {
+        let provider = ModuleIdV2::try_new("views", location.clone()).unwrap();
+        builder
+            .try_add_module(ModuleNodeInputV2 {
+                module_id: provider.clone(),
+                location: location.clone(),
+            })
+            .unwrap();
+        builder
+            .try_declare(ModuleDeclarationInputV2 {
+                owner_module_id: provider.clone(),
+                local_name: external_view.local_name.clone(),
+                namespace_kind: NamespaceKindV2::View,
+                visibility: VisibilityV2::Public,
+                location: location.clone(),
+            })
+            .unwrap();
+        builder
+            .try_import(ModuleImportInputV2 {
+                owner_module_id: module.clone(),
+                local_name: "view_link".into(),
+                target: CatalogAssetRefInputV2 {
+                    module_id: provider,
+                    namespace_kind: NamespaceKindV2::View,
+                    local_name: external_view.local_name.clone(),
+                    location: location.clone(),
+                },
+                location: location.clone(),
+            })
+            .unwrap();
+        builder
+            .try_add_external(ExternalCatalogAssetInputV2 {
+                module_name: "views".into(),
+                ..external_view.clone()
+            })
+            .unwrap();
+    }
+    builder.try_add_external(external_view).unwrap();
     builder
         .try_add_external(ExternalCatalogAssetInputV2 {
             module_name: "app".into(),

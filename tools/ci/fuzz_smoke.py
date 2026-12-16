@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import shutil
 import subprocess
 import sys
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.process_guard import ProcessTimeoutError, run_bounded  # noqa: E402
@@ -22,13 +25,32 @@ TARGET = "surface_document"
 BUILD_TIMEOUT_S = 600
 
 
+class FuzzSmokeBusy(OSError):
+    pass
+
+
+@contextmanager
+def lock_directory(directory: Path) -> Iterator[int]:
+    directory.mkdir(parents=True, exist_ok=True)
+    lock_path = directory / ".qglang-fuzz-smoke.lock"
+    descriptor = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise FuzzSmokeBusy(f"another run owns {directory}") from error
+        yield lock.fileno()
+
+
 def run_phase(
     phase: str, command: list[str], log: Path, env: dict[str, str], timeout_s: int,
+    locks: tuple[int, ...],
 ) -> int:
     try:
         with log.open("wb") as output:
             status = run_bounded(
                 command, cwd=ROOT, env=env, output_file=output, timeout_s=timeout_s,
+                pass_fds=locks,
             ).returncode
     except ProcessTimeoutError as error:
         print(f"fuzz smoke: {phase}: {error}; log: {log}", file=sys.stderr)
@@ -43,6 +65,21 @@ def run_phase(
 def run_smoke(seconds: int) -> int:
     env = os.environ.copy()
     env["CARGO_NET_OFFLINE"] = "true"
+    if STATE.is_symlink():
+        raise OSError("fuzz smoke state directory is redirected")
+    target_dir = (ROOT / (env.get("CARGO_TARGET_DIR") or STATE / "build")).resolve()
+    try:
+        with lock_directory(STATE) as state_lock:
+            if target_dir == STATE.resolve():
+                return run_locked(seconds, env, target_dir, (state_lock,))
+            with lock_directory(target_dir) as target_lock:
+                return run_locked(seconds, env, target_dir, (state_lock, target_lock))
+    except FuzzSmokeBusy as error:
+        print(f"fuzz smoke: {error}", file=sys.stderr)
+        return 2
+
+
+def run_locked(seconds: int, env: dict[str, str], target_dir: Path, locks: tuple[int, ...]) -> int:
     cargo_fuzz = ["cargo", f"+{NIGHTLY}", "fuzz"]
     observed = run_bounded(
         [*cargo_fuzz, "--version"], cwd=ROOT,
@@ -83,12 +120,13 @@ def run_smoke(seconds: int) -> int:
     if not triple or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for char in triple):
         print(f"fuzz smoke: invalid nightly host tuple {triple!r}", file=sys.stderr)
         return 2
-    target_dir = ROOT / (env.get("CARGO_TARGET_DIR") or STATE / "build")
     build_log = STATE / "build.log"
+    # Let the worker retain both locks if the driver is terminated while it
+    # is still writing logs, corpus files, or the compiled executable.
     code = run_phase(
         "build",
         [*cargo_fuzz, "build", TARGET, "--target", triple, "--target-dir", str(target_dir)],
-        build_log, env, BUILD_TIMEOUT_S,
+        build_log, env, BUILD_TIMEOUT_S, locks,
     )
     if code:
         return code
@@ -107,7 +145,7 @@ def run_smoke(seconds: int) -> int:
         "campaign",
         [str(executable), str(corpus), f"-max_total_time={seconds}", "-timeout=5",
          "-verbosity=0", f"-artifact_prefix={artifacts}/"],
-        log, env, seconds + 120,
+        log, env, seconds + 120, locks,
     )
     print(f"fuzz smoke: exit {code}; corpus files: {len(list(corpus.iterdir()))}; "
           f"log: {log}; artifacts: {artifacts}")

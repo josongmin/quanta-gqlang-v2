@@ -346,12 +346,18 @@ def main() -> int:
         return 1
 
     deep = "let x = " + ("(" * 70) + "1" + (")" * 70)
+    # Independent byte spans and original characters. Agreement alone would
+    # accept both front doors losing the character or its full UTF-8 span.
+    lexical_cases = {
+        "unicode-byte-span": ("let 이름 = 1", "이", 4, 7),
+        "unicode-line-separator-message": ("let x = 1;\u2028", "\u2028", 10, 13),
+        "esc-message": ("let x = 1;\u001b", "\u001b", 10, 11),
+    }
     cases = {
         # (source, shared status, minimum diagnostics, CLI stdout blocked items).
         # None requires the stderr-only command failure envelope.
         "multi-diagnostic-incomplete": ("show capabilities", "incomplete", 3, 1),
         "invalid-root": ("totally not a qglang root", "error", 1, None),
-        "unicode-byte-span": ("let 이름 = 1", "error", 1, None),
         "multi-item": ("let x = 1; show capabilities", "incomplete", 3, 2),
         "mixed-valid-invalid": ("let x = 1; totally not a qglang root", "error", 1, None),
         "expression-depth-resource": (deep, "error", 1, None),
@@ -363,8 +369,10 @@ def main() -> int:
             1,
         ),
         "rule": ("rule adult : x if x = 1", "incomplete", 3, 1),
-        "unicode-line-separator-message": ("let x = 1;\u2028", "error", 1, None),
-        "esc-message": ("let x = 1;\u001b", "error", 1, None),
+        **{
+            name: (source, "error", 1, None)
+            for name, (source, _, _, _) in lexical_cases.items()
+        },
     }
     stdio_responses = parse_stdio(stdio_binary, {name: case[0] for name, case in cases.items()}, env)
     failures: list[str] = []
@@ -399,6 +407,22 @@ def main() -> int:
             )
         if any(diagnostic["source_id"] != 0 for diagnostic in cli["diagnostics"]):
             failures.append(f"{name}: diagnostics must refer to source ID 0")
+        if name in lexical_cases:
+            _, character, start, end = lexical_cases[name]
+            expected = [{
+                "stage": "integrity",
+                "code": "surface.parse.unexpected_char",
+                "severity": "error",
+                "message": f"unexpected character '{character}'",
+                "source_id": 0,
+                "span_start": start,
+                "span_end": end,
+            }]
+            if cli["diagnostics"] != expected:
+                failures.append(
+                    f"{name}: lexical diagnostic drift: expected={expected!r} "
+                    f"observed={cli['diagnostics']!r}"
+                )
         if cli != stdio:
             failures.append(f"{name}: CLI/stdio semantic payload drift: cli={cli!r} stdio={stdio!r}")
 

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use quanta_gqlang_v2_hir::{
     CheckedLocatedSpanV2, ExtendedSourceRegistryViewV2, FrontendRequestMaterializationRootV3,
-    FrontendRetainedStoragePermitV3, FrontendStorageRefusalV3, SourceIdV2, SourceRegistryViewV2,
+    FrontendRetainedStoragePermitV3, FrontendStorageRefusalV3, LocatedSpanV2, SourceIdV2,
+    SourceRegistryViewV2,
 };
 
 use crate::budget::ModuleBudgetSessionV2;
@@ -990,14 +991,7 @@ impl<'a> DocumentCatalogValidatorV2<'a> {
                                 "sorted reference index is outside the candidate set",
                             ));
                         };
-                        if previous.location() != location.location() {
-                            return Err(ModuleDiagnosticV2::conflict(
-                                "modules.duplicate_host_catalog_asset",
-                                "host catalog identity has distinct declaration origins",
-                                &location,
-                                previous,
-                            ));
-                        }
+                        validate_host_reference_origin(registry, previous, location.location())?;
                     }
                     Err(index) => {
                         candidates.insert(
@@ -1035,7 +1029,15 @@ impl<'a> DocumentCatalogValidatorV2<'a> {
             )
             .with_ambiguous_candidates(detailed));
         }
-        if let Some((id, kind, origin, wrong, _)) = candidates.into_iter().next() {
+        if let Some((id, kind, origin, declaration, _)) = candidates.into_iter().next() {
+            // A visible alias can select an external ID whose declaration is
+            // outside the spelling scan. It must meet the same origin check
+            // before a consumer can use that ID's typed payload.
+            if origin == DocumentCatalogReferenceOriginV2::VisibleHost {
+                if let Some(asset) = self.parts.external_catalog.asset(id) {
+                    validate_host_reference_origin(registry, &declaration, asset.location())?;
+                }
+            }
             if kind == input.expected_kind {
                 return Ok(Some(ResolvedDocumentCatalogReferenceV2::new(
                     CatalogAssetIdV2::clone(id),
@@ -1049,7 +1051,7 @@ impl<'a> DocumentCatalogValidatorV2<'a> {
                 "modules.catalog_reference_kind_mismatch",
                 "catalog reference has wrong kind",
                 &input.location,
-                &wrong,
+                &declaration,
             ));
         }
         Ok(None)
@@ -1177,6 +1179,30 @@ impl<'a> DocumentCatalogValidatorV2<'a> {
             },
         )
     }
+}
+
+fn validate_host_reference_origin(
+    registry: &SourceRegistryViewV2,
+    declaration: &CheckedLocatedSpanV2,
+    external: LocatedSpanV2,
+) -> Result<(), ModuleDiagnosticV2> {
+    if declaration.location() == external {
+        return Ok(());
+    }
+    let external = registry
+        .try_check_location(external)
+        .map_err(|_source_error| {
+            ModuleDiagnosticV2::without_location(
+                "modules.source_registry_mismatch",
+                "external declaration location lost registry proof",
+            )
+        })?;
+    Err(ModuleDiagnosticV2::conflict(
+        "modules.duplicate_host_catalog_asset",
+        "host catalog identity has distinct declaration origins",
+        &external,
+        declaration,
+    ))
 }
 
 fn document_phase_error() -> ModuleDiagnosticV2 {

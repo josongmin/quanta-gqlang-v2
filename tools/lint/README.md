@@ -16,9 +16,20 @@ The same gate uses the pinned Rust AST parser to reject production
 and conditional attributes are included. Literal macro-emitted overrides and
 dynamic macro lint arguments are rejected. Comments and string literals are
 not attributes. Real test-only scopes can retain test fixture exceptions.
-Clippy enforces the actual 200-line function limit; this AST check prevents
+Clippy enforces the actual 200-line function limit; the current-toolchain lane
+denies the lint explicitly. This AST check prevents
 local suppressions from bypassing it. The independent policy fixtures run
 through the existing `ci-rail-test` command in local CI.
+
+The Semgrep typed-error gate reconciles the exact scanned paths and its
+positive fixture lines. Its expected core owners come from the architecture
+workspace policy with explicit adapter and facade exclusions. An empty
+owner inventory fails the gate. The Rust AST independently rejects public outer
+`Result<_, String>` signatures. A production regex hit is dismissed only
+when the AST confirms a nested string error in the success type and a
+different outer error on that signature line. For example, `Result<Vec<Result<T, String>>, TypedError>`
+retains the typed outer error. Unclassified hits and parser failures fail
+the gate.
 
 ## Semantic honesty policy
 

@@ -21,6 +21,8 @@
 //! exposes that full stable code directly; pipeline bridge functions delegate
 //! to it. The independent literal tests pin the external vocabulary.
 
+use std::borrow::Borrow;
+
 use quanta_gqlang_v2_algebra::{AlgebraDiagnosticV2, AlgebraFailureKindV2};
 use quanta_gqlang_v2_logic::LogicDiagnosticV1;
 use quanta_gqlang_v2_planning::{NoPlanReasonV2, PlanningDiagnosticV1};
@@ -161,10 +163,12 @@ pub fn diagnostic_sort_key(
 /// The adjacent deduplication is pipeline policy, not a Sema sort guarantee.
 /// Equal-key diagnostics retain input order; secondary spans are outside the
 /// sort key, so distinct tied diagnostics can separate identical entries.
-pub(crate) fn canonicalize_diagnostics(
-    mut diagnostics: Vec<FrontendDiagnosticV2>,
-) -> Vec<FrontendDiagnosticV2> {
-    diagnostics.sort_by(|left, right| diagnostic_sort_key(left).cmp(&diagnostic_sort_key(right)));
+pub(crate) fn canonicalize_diagnostics<T: Borrow<FrontendDiagnosticV2> + Eq>(
+    mut diagnostics: Vec<T>,
+) -> Vec<T> {
+    diagnostics.sort_by(|left, right| {
+        diagnostic_sort_key(left.borrow()).cmp(&diagnostic_sort_key(right.borrow()))
+    });
     diagnostics.dedup();
     diagnostics
 }
@@ -330,6 +334,31 @@ mod tests {
     fn span() -> CheckedLocatedSpanV2 {
         quanta_gqlang_v2_sema::test_support::reference_checked_span_v2(3, 11)
             .expect("checked fixture span")
+    }
+
+    #[test]
+    fn borrowed_canonicalization_keeps_the_first_duplicate_and_secondary_tie_order() {
+        let primary = span().location();
+        let anchor = |message, secondary| {
+            FrontendDiagnosticV2::new(
+                FrontendStageV2::Planning,
+                "pipeline.test.diagnostic",
+                FrontendSeverityV2::Error,
+                primary,
+                secondary,
+                message,
+            )
+        };
+        let a = anchor("same", Vec::new());
+        let duplicate = a.clone();
+        let b = anchor("same", vec![primary]);
+        let first = anchor("earlier", Vec::new());
+        let borrowed = canonicalize_diagnostics(vec![&a, &duplicate, &b, &duplicate, &first]);
+        assert_eq!(borrowed, [&first, &a, &b, &duplicate]);
+        assert!(borrowed
+            .iter()
+            .zip([&first, &a, &b, &duplicate])
+            .all(|(&actual, expected)| std::ptr::eq(actual, expected)));
     }
 
     #[test]

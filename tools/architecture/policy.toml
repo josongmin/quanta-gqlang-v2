@@ -94,6 +94,11 @@ build = []
 "quanta-gqlang-v2-pipeline|dev|quanta-gqlang-v2-sema"           = ["test"]
 "quanta-gqlang-v2-planning|dev|quanta-gqlang-v2-sema"           = ["test"]
 
+# Test support is explicitly opt-in for dev consumers. No local feature
+# (including default or another alias) may activate it.
+[internal.dev_only_features]
+quanta-gqlang-v2-sema = ["test"]
+
 # Exact external (non-workspace) allowlists per crate per kind. A crate with
 # no table for a kind admits no external dependency of that kind. In
 # particular every crate denies all external build dependencies (default

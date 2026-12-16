@@ -227,9 +227,31 @@ impl BindResultV1 {
         self.diagnostics.is_empty()
     }
 
-    /// Look up the resolved target for a given referencing node id.
+    /// Look up the first resolved target in traversal order for a node id.
     #[must_use]
     pub fn target_of(&self, reference: HirNodeIdV1) -> Option<&ResolvedTargetV1> {
+        if !self.resolution_use_order.is_empty() {
+            let start = self.resolution_use_order.partition_point(|&index| {
+                self.resolutions
+                    .get(index)
+                    .is_some_and(|resolution| resolution.reference < reference)
+            });
+            let first = self
+                .resolution_use_order
+                .iter()
+                .skip(start)
+                .copied()
+                .take_while(|&index| {
+                    self.resolutions
+                        .get(index)
+                        .is_some_and(|resolution| resolution.reference == reference)
+                })
+                .min()?;
+            return self
+                .resolutions
+                .get(first)
+                .map(|resolution| &resolution.target);
+        }
         self.resolutions
             .iter()
             .find(|r| r.reference == reference)

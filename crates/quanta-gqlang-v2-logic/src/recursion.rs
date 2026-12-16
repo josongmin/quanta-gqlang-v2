@@ -600,26 +600,22 @@ impl RuleGraphV1 {
         // Vertices: one charge per distinct member, ascending identity.
         let mut nodes: Vec<ResolvedPredicateIdV2> = Vec::new();
         let mut node_locations: Vec<CheckedLocatedSpanV2> = Vec::new();
-        let mut index_of: BTreeMap<ResolvedPredicateIdV2, usize> = BTreeMap::new();
-        for (predicate, location) in &members {
-            charge.charge_node(location)?;
-            index_of.insert(predicate.clone(), nodes.len());
-            nodes.push(predicate.clone());
-            node_locations.push(location.clone());
+        for (predicate, location) in members {
+            charge.charge_node(&location)?;
+            nodes.push(predicate);
+            node_locations.push(location);
         }
 
         // Edges: one charge per projected call edge, before the edge is stored.
+        // Pass 2 proved membership; the canonical vertex order is the index.
         let mut edges: Vec<(usize, RuleEdgeV1)> = Vec::new();
         for rule in program.rules() {
-            let Some(&source) = index_of.get(rule.head()) else {
+            let Ok(source) = nodes.binary_search(rule.head()) else {
                 return Err(internal_membership_error(rule.location()));
             };
             for literal in rule.body() {
-                if !members.contains_key(literal.predicate()) {
-                    continue;
-                }
                 charge.charge_edge(literal.location())?;
-                let Some(&target) = index_of.get(literal.predicate()) else {
+                let Ok(target) = nodes.binary_search(literal.predicate()) else {
                     return Err(internal_membership_error(literal.location()));
                 };
                 edges.push((

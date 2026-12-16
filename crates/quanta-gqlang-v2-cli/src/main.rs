@@ -2,8 +2,9 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -71,39 +72,59 @@ fn main() -> ExitCode {
     ExitCode::from(run_cli())
 }
 
+fn write_stderr(message: fmt::Arguments<'_>, exit_code: u8) -> u8 {
+    let mut stderr = io::stderr().lock();
+    if stderr
+        .write_fmt(message)
+        .and_then(|()| stderr.flush())
+        .is_err()
+    {
+        return 1;
+    }
+    exit_code
+}
+
+fn write_stdout(message: fmt::Arguments<'_>, exit_code: u8) -> u8 {
+    let result = {
+        let mut stdout = io::stdout().lock();
+        stdout.write_fmt(message).and_then(|()| stdout.flush())
+    };
+    match result {
+        Ok(()) => exit_code,
+        Err(error) => {
+            let error = CliErrorV2::io(format!("failed to write stdout: {error}"));
+            write_stderr(format_args!("{}\n", error.render()), error.exit_code)
+        }
+    }
+}
+
 fn run_cli() -> u8 {
     let mut probe = env::args_os().skip(1);
     if matches!(probe.size_hint(), (1, Some(1))) && probe.next().as_ref().is_some_and(is_help) {
-        println!("{}", usage_v2());
-        return 0;
+        return write_stdout(format_args!("{}\n", usage_v2()), 0);
     }
     let budget = match FrontendBudgetV2::standard_v2() {
         Ok(budget) => budget,
         Err(error) => {
-            eprintln!(
-                "cli.error.class=configuration\ncli.error.message={}",
-                encode_line_value_v1(error.message())
+            return write_stderr(
+                format_args!(
+                    "cli.error.class=configuration\ncli.error.message={}\n",
+                    encode_line_value_v1(error.message())
+                ),
+                1,
             );
-            return 1;
         }
     };
     let invocation = match parse_invocation(env::args_os().skip(1), budget.max_source_bytes()) {
         Ok(invocation) => invocation,
         Err(error) => {
-            eprintln!("{}", error.render());
-            return error.exit_code;
+            return write_stderr(format_args!("{}\n", error.render()), error.exit_code);
         }
     };
     match invocation.command {
         CliCommandKindV2::Query => match commands::v3_query::run(&invocation.input) {
-            Ok(output) => {
-                println!("{}", output.body);
-                output.exit_code
-            }
-            Err(error) => {
-                eprintln!("cli.error.class=command\n{error}");
-                1
-            }
+            Ok(output) => write_stdout(format_args!("{}\n", output.body), output.exit_code),
+            Err(error) => write_stderr(format_args!("cli.error.class=command\n{error}\n"), 1),
         },
         CliCommandKindV2::Fmt => match commands::v3_format::run(&invocation.input) {
             Ok(output) => {
@@ -111,16 +132,12 @@ fn run_cli() -> u8 {
                 // Preserve it where it fits; an exact-cap document must remain
                 // feedable through the same bounded file front door.
                 if output.len() < usize::try_from(budget.max_source_bytes()).unwrap_or(usize::MAX) {
-                    println!("{output}");
+                    write_stdout(format_args!("{output}\n"), 0)
                 } else {
-                    print!("{output}");
+                    write_stdout(format_args!("{output}"), 0)
                 }
-                0
             }
-            Err(error) => {
-                eprintln!("cli.error.class=command\n{error}");
-                1
-            }
+            Err(error) => write_stderr(format_args!("cli.error.class=command\n{error}\n"), 1),
         },
     }
 }

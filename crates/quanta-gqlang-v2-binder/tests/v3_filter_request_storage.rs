@@ -4,7 +4,9 @@
     reason = "request-owner regression fixture"
 )]
 
-use quanta_gqlang_v2_binder::{Binder, BinderEvidenceReaderV3, BinderKindV1, ModuleGraphV1};
+use quanta_gqlang_v2_binder::{
+    Binder, BinderEvidenceReaderV3, BinderKindV1, ModuleGraphV1, ResolvedTargetV1,
+};
 use quanta_gqlang_v2_hir::{
     AliasV1, CheckedHirDocumentOwnedV2, FrontendRequestMaterializationRootV3,
     FrontendRequestStoragePermitV3, FrontendRequestStorageSinkV3, FrontendStorageRefusalV3,
@@ -173,6 +175,11 @@ fn filter_project_request_retains_alias_across_filter_and_refunds_on_last_drop()
             admitted.resolution_of(reference),
             ordinary.resolution_of(reference)
         );
+        assert!(matches!(
+            admitted.target_of(reference),
+            Some(ResolvedTargetV1::Local(binding))
+                if binding.kind == BinderKindV1::Alias && binding.identity() == (scan_id, 0)
+        ));
     }
     let scan_bindings = admitted.relation_output(scan_id).unwrap();
     assert_eq!(scan_bindings.len(), 1);

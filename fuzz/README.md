@@ -20,6 +20,9 @@ and `nightly-2026-09-23`. It builds the native fuzz binary offline under a
 five-second per-input timeout. Compilation has a separate log and deadline.
 The corpus, crash artifacts, `build.log`, and `last.log` stay under
 `target/fuzz-smoke/`. The recipe copies only tracked seeds from `fuzz/corpus/`.
+One invocation owns both the checkout state and the selected build directory
+through the build and campaign. A concurrent invocation sharing either directory
+fails before touching the corpus or logs.
 Keep the scheduler's working directory at this checkout and retain the exit
 status. Missing tools, seeds, or dependencies fail the run. Fuzzing is absent
 from `just ci` because its coverage-guided result is nondeterministic.

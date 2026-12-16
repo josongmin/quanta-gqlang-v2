@@ -14,7 +14,7 @@ pub(super) fn resolve_catalog_declaration(
     decl: &quanta_gqlang_v2_hir::CatalogDeclHirV1,
     checked: &CheckedSyntaxDocumentV2,
     predeclared: &SourceCatalogAssetsV3,
-    direct_references: &mut [(HirNodeIdV1, Vec<ResolvedCatalogReferenceV2>)],
+    direct_references: &mut BTreeMap<HirNodeIdV1, Vec<ResolvedCatalogReferenceV2>>,
     materialized_inline_views: &mut BTreeMap<CatalogAssetIdV2, TypedRelationV2>,
     extended: &quanta_gqlang_v2_hir::ExtendedSourceRegistryViewV2,
     validator: &mut DocumentCatalogValidatorV2<'_>,
@@ -168,12 +168,7 @@ pub(super) fn resolve_catalog_declaration(
         provider_metadata,
         expected_inline_view_id,
         inline_view,
-        direct_references
-            .binary_search_by_key(&decl.id, |(owner, _)| *owner)
-            .ok()
-            .and_then(|index| direct_references.get_mut(index))
-            .map(|(_, references)| std::mem::take(references))
-            .unwrap_or_default(),
+        direct_references.remove(&decl.id).unwrap_or_default(),
         payload,
     )
     .map_err(|error| {

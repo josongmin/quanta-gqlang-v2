@@ -834,26 +834,28 @@ fn inline_view_repeated_direct_uses_canonicalize_and_query_ref_never_falls_back(
     clippy::panic,
     reason = "external typed View source must preserve its exact Modules asset identity"
 )]
-fn external_typed_view_materializes_as_a_closed_relation_source() {
-    let (_host, authority) = host();
+fn external_typed_view_preserves_its_scan_and_inline_catalog_dependency() {
+    let (_host, authority) = host_with_view_import(FrontendBudgetV2::standard_v2().unwrap(), true);
     let expected_asset = authority
         .modules()
         .external_catalog()
         .iter()
-        .find(|asset| asset.id().local_name() == "host_view")
+        .find(|asset| {
+            asset.id().local_name() == "host_view" && asset.id().module_id().as_str() == "views"
+        })
         .unwrap()
         .id()
         .clone();
     let source_id = SourceIdV2::from_raw(9);
     let builder = HirBuilderV1::new();
     let scan = builder.relation_source(
-        "host_view",
-        SpanV1::new(5, 14),
+        "view_link",
+        SpanV1::new(15, 24),
         Some(AliasV1 {
             name: "v".into(),
-            span: SpanV1::new(15, 16),
+            span: SpanV1::new(25, 26),
         }),
-        SpanV1::new(5, 16),
+        SpanV1::new(15, 26),
     );
     let scan_id = scan.id;
     let projection = builder
@@ -862,40 +864,57 @@ fn external_typed_view_materializes_as_a_closed_relation_source() {
             vec![ProjectionItemV1 {
                 value: builder
                     .try_path(
-                        builder.symbol("v", SpanV1::new(27, 28)),
+                        builder.symbol("v", SpanV1::new(37, 38)),
                         vec![PathSegmentV1 {
                             name: "id".into(),
-                            span: SpanV1::new(29, 31),
+                            span: SpanV1::new(39, 41),
                         }],
-                        SpanV1::new(27, 31),
+                        SpanV1::new(37, 41),
                     )
                     .unwrap(),
                 alias: Some(AliasV1 {
                     name: "id".into(),
-                    span: SpanV1::new(35, 37),
+                    span: SpanV1::new(45, 47),
                 }),
             }],
-            SpanV1::new(5, 37),
+            SpanV1::new(15, 47),
         )
         .unwrap();
-    let query = builder.query(projection, None, SpanV1::new(0, 37));
+    let query = builder.query(projection, None, SpanV1::new(15, 47));
     let query_id = query.id;
+    let view_id = HirNodeIdV1::from_raw(180);
+    let view = CatalogDeclHirV1::new(
+        view_id,
+        SpanV1::new(0, 47),
+        "derived",
+        SpanV1::new(5, 12),
+        CatalogPayloadV1::View(ViewBodyV1::Inline(Box::new(query))),
+    );
+    let standalone_scan =
+        builder.relation_source("host_view", SpanV1::new(57, 66), None, SpanV1::new(57, 66));
+    let standalone = builder.query(standalone_scan, None, SpanV1::new(52, 66));
+    let standalone_id = standalone.id;
     let document = resolve_checked_document_v2(
         CheckedSyntaxDocumentV2::try_from_hir(HirDocumentV1 {
             source_id,
-            source_len: 48,
-            items: vec![ProgramItemHirV1::Query(Box::new(query))],
+            source_len: 66,
+            items: vec![
+                ProgramItemHirV1::CatalogDecl(Box::new(view)),
+                ProgramItemHirV1::Query(Box::new(standalone)),
+            ],
         })
         .unwrap(),
         &authority,
     )
     .unwrap();
-    let quanta_gqlang_v2_sema::SemanticItemV2::Relation(query) = document
-        .item(SemanticItemIdV2::new(source_id, query_id))
+    let quanta_gqlang_v2_sema::SemanticItemV2::Catalog(view) = document
+        .item(SemanticItemIdV2::new(source_id, view_id))
         .unwrap()
     else {
-        panic!("typed external View query expected")
+        panic!("local inline View expected")
     };
+    let query = view.inline_view().unwrap();
+    assert_eq!(query.item_id(), SemanticItemIdV2::new(source_id, query_id));
     let quanta_gqlang_v2_sema::TypedRelationExprV2::Project(_) = query.root() else {
         panic!("external View projection expected")
     };
@@ -910,6 +929,33 @@ fn external_typed_view_materializes_as_a_closed_relation_source() {
     ));
     assert_eq!(input.output().row().fields().first().unwrap().name(), "id");
     assert_eq!(input.output().cardinality(), CardinalityV1::Bag);
+    let [reference] = view.inline_view_dependencies() else {
+        panic!("one exact inline View dependency expected")
+    };
+    let [edge] = document.catalog().dependencies() else {
+        panic!("only the catalog View owns a catalog dependency")
+    };
+    let use_location = LocatedSpanV2 {
+        source_id,
+        span: SpanV1::new(15, 24),
+    };
+    assert_eq!(reference.id(), &expected_asset);
+    assert_eq!(reference.location().location(), use_location);
+    assert_eq!(edge.source_asset_id(), view.asset_id());
+    assert_eq!(edge.target_asset_id(), &expected_asset);
+    assert_eq!(edge.location().location(), use_location);
+    assert_eq!(edge.family(), None);
+    let quanta_gqlang_v2_sema::SemanticItemV2::Relation(standalone) = document
+        .item(SemanticItemIdV2::new(source_id, standalone_id))
+        .unwrap()
+    else {
+        panic!("standalone external View query expected")
+    };
+    assert!(matches!(
+        standalone.root().source(),
+        Some(quanta_gqlang_v2_sema::ResolvedRelationSourceKindV2::View(id))
+            if id.module_id().as_str() == "app" && id.local_name() == "host_view"
+    ));
 }
 
 #[test]
@@ -953,10 +999,11 @@ fn inline_view_diamond_materializes_dependency_first_despite_reverse_authored_or
         None,
         SpanV1::new(20, 53),
     );
-    let top_id = HirNodeIdV1::from_raw(201);
-    let right_id = HirNodeIdV1::from_raw(202);
-    let left_id = HirNodeIdV1::from_raw(203);
-    let base_id = HirNodeIdV1::from_raw(204);
+    // Checked HIR does not require owner IDs to follow authored traversal.
+    let top_id = HirNodeIdV1::from_raw(204);
+    let right_id = HirNodeIdV1::from_raw(203);
+    let left_id = HirNodeIdV1::from_raw(202);
+    let base_id = HirNodeIdV1::from_raw(201);
     let document = resolve_checked_document_v2(
         CheckedSyntaxDocumentV2::try_from_hir(HirDocumentV1 {
             source_id,
@@ -1014,9 +1061,27 @@ fn inline_view_diamond_materializes_dependency_first_despite_reverse_authored_or
     let right = catalog(right_id);
     let left = catalog(left_id);
     let base = catalog(base_id);
-    assert_eq!(top.inline_view_dependencies().len(), 2);
-    assert_eq!(left.inline_view_dependencies().len(), 1);
-    assert_eq!(right.inline_view_dependencies().len(), 1);
+    let dependencies = |view: &quanta_gqlang_v2_sema::ResolvedCatalogItemV2| {
+        view.inline_view_dependencies()
+            .iter()
+            .map(|reference| (reference.id().clone(), reference.location().location().span))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        dependencies(top),
+        [
+            (left.asset_id().clone(), SpanV1::new(25, 29)),
+            (right.asset_id().clone(), SpanV1::new(48, 53)),
+        ]
+    );
+    assert_eq!(
+        dependencies(left),
+        [(base.asset_id().clone(), SpanV1::new(115, 119))]
+    );
+    assert_eq!(
+        dependencies(right),
+        [(base.asset_id().clone(), SpanV1::new(145, 149))]
+    );
     assert!(matches!(
         left.inline_view().unwrap().root().source(),
         Some(quanta_gqlang_v2_sema::ResolvedRelationSourceKindV2::View(id)) if id == base.asset_id()

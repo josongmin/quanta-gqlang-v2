@@ -297,16 +297,34 @@ def cfg_operands(expression: str) -> tuple[str, list[str]] | None:
     match = re.fullmatch(r"(all|any)\s*\((.*)\)", expression.strip(), re.S)
     if match is None:
         return None
+    operands = match.group(2)
+    if "/*" in operands or "//" in operands:
+        return None  # Without a trivia-free token stream, keep the scope in production.
     parts, start, depth = [], 0, 0
-    for index, char in enumerate(match.group(2)):
-        if char == "(":
+    # A comma or parenthesis inside a cfg value is literal text. Treating it
+    # as syntax could misclassify a production feature as test-only.
+    tokens = re.finditer(r'r(?P<hashes>#{0,255})".*?"(?P=hashes)|"(?:\\.|[^"\\])*"|[(),"]', operands, re.S)
+    for token in tokens:
+        value = token.group()
+        if value == "(":
             depth += 1
-        elif char == ")":
+        elif value == ")":
             depth -= 1
-        elif char == "," and depth == 0:
-            parts.append(match.group(2)[start:index].strip())
-            start = index + 1
-    parts.append(match.group(2)[start:].strip())
+            if depth < 0:
+                return None
+        elif value == '"':
+            return None
+        elif value == "," and depth == 0:
+            part = operands[start:token.start()].strip()
+            if not part:
+                return None
+            parts.append(part)
+            start = token.end()
+    if depth:
+        return None
+    tail = operands[start:].strip()
+    if tail:
+        parts.append(tail)
     return match.group(1), parts
 
 
@@ -320,8 +338,21 @@ def cfg_implies_test(expression: str) -> bool:
     return any(map(cfg_implies_test, parts)) if operation == "all" else bool(parts) and all(map(cfg_implies_test, parts))
 
 
+def is_test_cfg(attribute: str) -> bool:
+    cfg = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", attribute, re.S)
+    return bool(cfg and cfg_implies_test(cfg.group(1)))
+
+
+def production_children(scope, source: bytes):
+    children = scope.named_children
+    if any(child.type == "inner_attribute_item" and is_test_cfg(node_text(source, child))
+           for child in children):
+        return ()
+    return children
+
+
 def production_nodes(root, source: bytes):
-    stack = [iter(root.named_children)]
+    stack = [iter(production_children(root, source))]
     pending = [[]]
     while stack:
         child = next(stack[-1], None)
@@ -332,18 +363,14 @@ def production_nodes(root, source: bytes):
         if child.type == "attribute_item":
             pending[-1].append(node_text(source, child))
             continue
+        if child.type in {"line_comment", "block_comment"}:
+            continue
         attrs = pending[-1]
         pending[-1] = []
-        test_only = False
-        for attr in attrs:
-            cfg = re.fullmatch(r"#\s*\[\s*cfg\s*\((.*)\)\s*\]", attr, re.S)
-            if cfg and cfg_implies_test(cfg.group(1)):
-                test_only = True
-                break
-        if test_only:
+        if any(map(is_test_cfg, attrs)):
             continue
         yield child, attrs
-        stack.append(iter(child.named_children))
+        stack.append(iter(production_children(child, source)))
         pending.append([])
 
 
@@ -753,10 +780,9 @@ def document_error_payload_findings(source: bytes, path: str, arm) -> list[Findi
 def scan_source(source: bytes, path: str, policy: dict, rust_parser) -> tuple[Finding, ...]:
     root = rust_parser.parse(source).root_node
     families = {family["type"]: family for family in policy["enum_families"]}
-    candidates = tuple(production_nodes(root, source))
     findings = []
     targets = tuple(families) + tuple(policy["semantic_fields"]) + tuple(policy["wire_structs"])
-    for node, attrs in candidates:
+    for node, attrs in production_nodes(root, source):
         if node.type == "function_item":
             findings.extend(analysis_status_findings(source, path, node))
         if node.type == "ERROR" or node.is_missing:
@@ -774,11 +800,13 @@ def scan_source(source: bytes, path: str, policy: dict, rust_parser) -> tuple[Fi
                 continue
             input_refs = references(source, pattern, aliases, set(families))
             negative = {(family, variant) for family, variant in input_refs if variant in families[family]["negative"]}
+            error_pattern = is_error_pattern(source, pattern)
+            if not negative and not error_pattern:
+                continue  # The match-expression branch handles wildcard coverage.
             try:
                 exits = tuple(exit_expressions(source, value))
             except UnsupportedExit as error:
-                if negative or is_error_pattern(source, pattern):
-                    findings.append(Finding("SH-11-unsupported-exit", path, node.start_point[0] + 1, str(error)))
+                findings.append(Finding("SH-11-unsupported-exit", path, node.start_point[0] + 1, str(error)))
                 exits = ()
             for expression in exits:
                 output = terminal_variant(source, expression, aliases, families)
@@ -803,8 +831,9 @@ def scan_source(source: bytes, path: str, policy: dict, rust_parser) -> tuple[Fi
                 used = {node_text(source, child) for child in walk(value) if child.type == "identifier"}
                 for name in pattern_bindings(source, pattern) - used:
                     findings.append(Finding("SH-04-binding-loss", path, node.start_point[0] + 1, f"negative payload binding {name} is unused"))
-            document_payload_projection = document_error_binding(source, pattern) is not None and is_analysis_payload_return(source, node)
-            if is_error_pattern(source, pattern) and not document_payload_projection:
+            if error_pattern and not (
+                is_analysis_payload_return(source, node) and document_error_binding(source, pattern) is not None
+            ):
                 for expression in exits:
                     if call_name(source, expression) == "Ok" and not has_negative_terminal(source, expression, aliases, families):
                         findings.append(Finding("SH-05-error-to-ok", path, node.start_point[0] + 1, "Err is converted to Ok without a typed negative terminal"))
@@ -856,15 +885,31 @@ def scan_source(source: bytes, path: str, policy: dict, rust_parser) -> tuple[Fi
 
 def validate_enum_definitions(root: Path, policy: dict) -> None:
     rust_parser = parser()
+    declarations_by_source = {}
     for family in policy["enum_families"]:
-        source_path = root / family["source"]
-        source = source_path.read_bytes()
-        tree = rust_parser.parse(source).root_node
-        declarations = [node for node, _ in production_nodes(tree, source) if node.type == "enum_item" and (name := node.child_by_field_name("name")) is not None and node_text(source, name) == family["type"]]
+        path = family["source"]
+        if path not in declarations_by_source:
+            source = (root / path).read_bytes()
+            tree = rust_parser.parse(source).root_node
+            enums: dict[str, list[set[str]]] = {}
+            for node, _ in production_nodes(tree, source):
+                name = node.child_by_field_name("name") if node.type == "enum_item" else None
+                if name is None:
+                    continue
+                body = node.child_by_field_name("body")
+                if body is None or node.has_error:
+                    raise ValueError(f"invalid enum declaration in {path}")
+                variants = {
+                    node_text(source, variant_name) for variant in body.named_children
+                    if variant.type == "enum_variant"
+                    and (variant_name := variant.child_by_field_name("name")) is not None
+                }
+                enums.setdefault(node_text(source, name), []).append(variants)
+            declarations_by_source[path] = enums
+        declarations = declarations_by_source[path].get(family["type"], [])
         if len(declarations) != 1:
             raise ValueError(f"expected exactly one production enum {family['type']} in {family['source']}")
-        body = declarations[0].child_by_field_name("body")
-        variants = {node_text(source, name) for variant in body.named_children if variant.type == "enum_variant" and (name := variant.child_by_field_name("name")) is not None}
+        variants = declarations[0]
         configured = set(family["negative"]) | set(family["positive"])
         if configured != variants:
             raise ValueError(f"enum policy drift for {family['type']}: missing={sorted(variants - configured)}, stale={sorted(configured - variants)}")

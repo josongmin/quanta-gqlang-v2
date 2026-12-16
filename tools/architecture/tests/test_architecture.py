@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import io
 import subprocess
+import sys
 import tempfile
 import unittest
 from collections import defaultdict
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from pathlib import Path
 from unittest.mock import patch
@@ -341,14 +342,18 @@ def materialize_fixture(destination: Path, fixture_name: str, *, omit: str | Non
             (crate / "build.rs").write_text('fn main() {}\n', encoding="utf-8")
 
 
-def run_checker(root: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["python3", str(CHECKER), "--root", str(root), *extra],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def checker_verdicts(root: Path) -> dict[str, tuple[int, str, str]]:
+    """Resolve each real fixture once, then check both renderers against it."""
+    metadata = architecture_checker.cargo_metadata(root)
+    verdicts = {}
+    for output_format in ("human", "json"):
+        arguments = [str(CHECKER), "--root", str(root), "--format", output_format]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(architecture_checker, "cargo_metadata", return_value=metadata), \
+             patch.object(sys, "argv", arguments), redirect_stdout(stdout), redirect_stderr(stderr):
+            status = architecture_checker.main()
+        verdicts[output_format] = (status, stdout.getvalue(), stderr.getvalue())
+    return verdicts
 
 
 def fixture_metadata(root: Path) -> dict:
@@ -420,38 +425,38 @@ class ArchitectureCheckerTest(unittest.TestCase):
     def test_valid_final_dag(self) -> None:
         temporary, root = self.fixture("valid")
         with temporary:
-            result = run_checker(root)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"workspace_members={len(MEMBERS)}", result.stdout)
+            verdicts = checker_verdicts(root)
+        status, stdout, stderr = verdicts["human"]
+        self.assertEqual(status, 0, stderr)
+        self.assertIn(f"workspace_members={len(MEMBERS)}", stdout)
         self.assertIn(
             f"normal_edges={len(architecture_checker.FINAL_NORMAL_EDGES)}",
-            result.stdout,
+            stdout,
         )
-        self.assertIn(f"dev_edges={len(architecture_checker.FINAL_DEV_EDGES)}", result.stdout)
-
-    def test_valid_final_dag_json_verdict(self) -> None:
-        temporary, root = self.fixture("valid")
-        with temporary:
-            result = run_checker(root, "--format", "json")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        verdict = json.loads(result.stdout)
+        self.assertIn(f"dev_edges={len(architecture_checker.FINAL_DEV_EDGES)}", stdout)
+        status, stdout, stderr = verdicts["json"]
+        self.assertEqual(status, 0, stderr)
+        verdict = json.loads(stdout)
         self.assertEqual(verdict["verdict"], "passed")
         self.assertEqual(verdict["workspace_members"], len(MEMBERS))
         self.assertEqual(verdict["errors"], [])
 
-    def test_json_verdict_reports_failure(self) -> None:
-        temporary, root = self.fixture("reverse-edge")
+    def test_illegal_dev_edge_reports_failure_in_both_formats(self) -> None:
+        temporary, root = self.fixture("dev-edge")
         with temporary:
-            result = run_checker(root, "--format", "json")
-            human = run_checker(root)
-        self.assertNotEqual(result.returncode, 0)
-        verdict = json.loads(result.stdout)
+            verdicts = checker_verdicts(root)
+        marker = "illegal dev internal edges: quanta-gqlang-v2-surface -> quanta-gqlang-v2-hir"
+        status, stdout, stderr = verdicts["json"]
+        self.assertEqual(status, 1, stderr)
+        verdict = json.loads(stdout)
         self.assertEqual(verdict["verdict"], "failed")
-        self.assertTrue(verdict["errors"])
-        self.assertNotEqual(human.returncode, 0)
-        self.assertIn("architecture lint failed", human.stderr)
+        self.assertIn(marker, verdict["errors"])
+        status, _, stderr = verdicts["human"]
+        self.assertEqual(status, 1)
+        self.assertIn("architecture lint failed", stderr)
+        self.assertIn(marker, stderr)
 
-    def test_named_mutations_all_exit_1(self) -> None:
+    def test_named_mutations_are_rejected(self) -> None:
         self.assertEqual(len(NAMED_MUTATIONS), 13)
         for name, fixture, omit, markers in NAMED_MUTATIONS:
             with self.subTest(mutation=name):
@@ -497,6 +502,40 @@ class ArchitectureCheckerTest(unittest.TestCase):
             with patch.object(architecture_checker, "cargo_metadata", return_value=fixture_metadata(root)):
                 _summary, errors = architecture_checker.run_check(root)
         self.assertIn("feature forwarding drift", "\n".join(errors))
+
+    def test_dev_permission_does_not_authorize_normal_feature_forwarding(self) -> None:
+        temporary, root = self.fixture("valid")
+        with temporary:
+            manifest = root / "crates/quanta-gqlang-v2-pipeline/Cargo.toml"
+            manifest.write_text(
+                manifest.read_text() +
+                '\n[features]\ndefault = ["quanta-gqlang-v2-sema/test"]\n',
+                encoding="utf-8",
+            )
+            with patch.object(architecture_checker, "cargo_metadata", return_value=fixture_metadata(root)):
+                _summary, errors = architecture_checker.run_check(root)
+        self.assertTrue(any(
+            "feature forwarding drift in default: quanta-gqlang-v2-sema/test" in error
+            for error in errors
+        ), errors)
+
+    def test_local_feature_alias_cannot_enable_dev_only_test_support(self) -> None:
+        temporary, root = self.fixture("valid")
+        with temporary:
+            manifest = root / "crates/quanta-gqlang-v2-sema/Cargo.toml"
+            original = manifest.read_text(encoding="utf-8")
+            for definitions, owner in (
+                ('default = ["test"]\ntest = []\n', "default"),
+                ('default = ["fixtures"]\nfixtures = ["test"]\ntest = []\n', "fixtures"),
+            ):
+                with self.subTest(owner=owner):
+                    manifest.write_text(original + "\n[features]\n" + definitions, encoding="utf-8")
+                    with patch.object(architecture_checker, "cargo_metadata", return_value=fixture_metadata(root)):
+                        _summary, errors = architecture_checker.run_check(root)
+                    self.assertTrue(any(
+                        f"feature forwarding drift in {owner}: test is a dev-only feature" in error
+                        for error in errors
+                    ), errors)
 
     def test_internal_manifest_dependency_must_use_exact_member_path(self) -> None:
         temporary, root = self.fixture("valid")

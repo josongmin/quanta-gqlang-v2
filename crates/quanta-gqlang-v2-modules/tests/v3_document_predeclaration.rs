@@ -417,26 +417,28 @@ fn predeclaration_rejects_duplicate_and_preserves_catalog_path_spelling() {
     let (parts, app, _) = authority(&host, profile(100, 100), &[]);
     let registry = extended(&host);
     let mut validator = DocumentCatalogValidatorV2::try_new(registry.clone(), &parts).unwrap();
-    let error = validator
-        .predeclare_assets(vec![
-            local(
-                registry.combined(),
-                &app,
-                NamespaceKindV2::View,
-                "catalog.users",
-                20,
-            ),
-            local(
-                registry.combined(),
-                &app,
-                NamespaceKindV2::View,
-                "catalog.users",
-                21,
-            ),
-        ])
-        .unwrap_err();
+    let inputs = [
+        "zeta.users",
+        "alpha.users",
+        "zeta.users",
+        "alpha.users",
+        ".bad",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, name)| {
+        local(
+            registry.combined(),
+            &app,
+            NamespaceKindV2::View,
+            name,
+            20 + index,
+        )
+    })
+    .collect();
+    let error = validator.predeclare_assets(inputs).unwrap_err();
     assert_eq!(error.code(), "modules.duplicate_document_catalog_asset");
-    assert_eq!(error.primary().unwrap().span, SpanV1::new(21, 22));
+    assert_eq!(error.primary().unwrap().span, SpanV1::new(22, 23));
     assert_eq!(error.secondary().unwrap().span, SpanV1::new(20, 21));
     for name in [
         "catalog.users",
@@ -1089,9 +1091,9 @@ fn optional_rule_probe_preserves_session_on_absence_in_both_orders() {
 fn repeated_host_identity_requires_the_same_declaration_origin() {
     let host = registry();
     let app = ModuleIdV2::try_new("app", checked(&host, 1, 0)).unwrap();
-    for (external_at, expected_error) in
-        [(2, None), (3, Some("modules.duplicate_host_catalog_asset"))]
-    {
+    let lib = ModuleIdV2::try_new("lib", checked(&host, 1, 1)).unwrap();
+    for (external_at, imported) in [(2, false), (3, false), (2, true), (3, true)] {
+        let owner = if imported { &lib } else { &app };
         let mut builder =
             ModuleAuthorityBuilderV2::try_new(profile(100, 100), host.clone()).unwrap();
         builder
@@ -1100,18 +1102,41 @@ fn repeated_host_identity_requires_the_same_declaration_origin() {
                 location: checked(&host, 1, 1),
             })
             .unwrap();
+        if imported {
+            builder
+                .try_add_module(ModuleNodeInputV2 {
+                    module_id: lib.clone(),
+                    location: checked(&host, 1, 5),
+                })
+                .unwrap();
+        }
         builder
             .try_declare(ModuleDeclarationInputV2 {
-                owner_module_id: app.clone(),
+                owner_module_id: owner.clone(),
                 local_name: "checks.authz".into(),
                 namespace_kind: NamespaceKindV2::Check,
                 visibility: VisibilityV2::Public,
                 location: checked(&host, 1, 2),
             })
             .unwrap();
+        if imported {
+            builder
+                .try_import(ModuleImportInputV2 {
+                    owner_module_id: app.clone(),
+                    local_name: "alias".into(),
+                    target: CatalogAssetRefInputV2 {
+                        module_id: lib.clone(),
+                        namespace_kind: NamespaceKindV2::Check,
+                        local_name: "checks.authz".into(),
+                        location: checked(&host, 1, 6),
+                    },
+                    location: checked(&host, 1, 7),
+                })
+                .unwrap();
+        }
         builder
             .try_add_external(ExternalCatalogAssetInputV2 {
-                module_name: "app".into(),
+                module_name: owner.as_str().into(),
                 local_name: "checks.authz".into(),
                 kind_token: "check".into(),
                 typed_payload: ExternalCatalogPayloadInputV2::Check,
@@ -1134,13 +1159,13 @@ fn repeated_host_identity_requires_the_same_declaration_origin() {
         validator.predeclare_assets(Vec::new()).unwrap();
         let result = validator.resolve_reference(DocumentCatalogReferenceInputV2 {
             module_id: None,
-            local_name: "checks.authz".into(),
+            local_name: if imported { "alias" } else { "checks.authz" }.into(),
             expected_kind: NamespaceKindV2::Check,
             location: checked(registry.combined(), 9, 20),
         });
-        if let Some(code) = expected_error {
+        if external_at != 2 {
             let error = result.unwrap_err();
-            assert_eq!(error.code(), code);
+            assert_eq!(error.code(), "modules.duplicate_host_catalog_asset");
             assert_eq!(
                 error.primary().unwrap().span,
                 SpanV1::new(external_at, external_at + 1)
@@ -1152,6 +1177,7 @@ fn repeated_host_identity_requires_the_same_declaration_origin() {
                 reference.origin(),
                 DocumentCatalogReferenceOriginV2::VisibleHost
             );
+            assert_eq!(reference.id().module_id(), owner);
             assert_eq!(reference.id().local_name(), "checks.authz");
             assert_eq!(reference.kind(), NamespaceKindV2::Check);
         }

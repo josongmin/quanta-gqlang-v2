@@ -41,7 +41,10 @@ fn budget(source: u32, frame: u32, diagnostics: u32, response: u32) -> FrontendB
 }
 
 fn run(input: &[u8], budget: FrontendBudgetV2) -> (u8, Vec<Value>) {
-    let mut reader = Cursor::new(input);
+    run_reader(input, budget)
+}
+
+fn run_reader(mut reader: impl Read, budget: FrontendBudgetV2) -> (u8, Vec<Value>) {
     let mut writer = Vec::new();
     let status = run_stdio_session_with_budget_v2(&mut reader, &mut writer, budget)
         .expect("bounded session");
@@ -89,13 +92,45 @@ fn frame_exact_limit_is_parsed_and_limit_plus_one_is_rejected_then_recovers() {
     input.push(b'\n');
     input.extend_from_slice(br#"{"id":3,"method":"v3_diagnostics","source_id":1,"source":"x"}"#);
     input.push(b'\n');
-    let (status, responses) = run(&input, budget(64, 256, 16, 4_096));
+    let limits = budget(64, 256, 16, 4_096);
+    let expected = run(&input, limits.clone());
+    let fragmented = run_reader(
+        OneByteReader {
+            bytes: input,
+            cursor: 0,
+        },
+        limits,
+    );
+    assert_eq!(fragmented, expected);
+    let (status, responses) = expected;
     assert_eq!(status, 1);
     assert_eq!(responses.len(), 4);
     assert_eq!(responses[0]["error"]["code"], "invalid_request");
     assert_eq!(responses[1]["error"]["code"], "invalid_request");
     assert_eq!(responses[2]["error"]["code"], "frame_limit_exceeded");
     assert_eq!(responses[3]["id"], 3);
+}
+
+#[test]
+fn direct_dispatch_checks_frame_size_before_json_and_preserves_exact_padded_input() {
+    let server = DiagnosticsServerV2::try_with_budget(budget(64, 256, 16, 4_096))
+        .expect("checked server budget");
+    let request =
+        br#"{"id":3,"method":"v3_diagnostics","source_id":1,"source":"show capabilities"}"#;
+    let mut exact = request.to_vec();
+    exact.resize(256, b' ');
+    let json = server.dispatch(&exact).expect("exact frame limit");
+    let response: Value = serde_json::from_slice(&json).expect("response JSON");
+    assert_eq!(response["id"], 3);
+    assert_eq!(response["analysis_status"], "incomplete");
+
+    for suffix in [b' ', b'!'] {
+        exact.push(suffix);
+        let error = server.dispatch(&exact).expect_err("oversized frame");
+        assert_eq!(error.code, "frame_limit_exceeded");
+        assert_eq!(error.message, "request exceeds max_frame_bytes 256");
+        exact.truncate(256);
+    }
 }
 
 #[test]
@@ -258,19 +293,13 @@ fn overflow_spanning_many_reads_discards_only_that_frame_and_recovers() {
     let mut input = padded_object(257);
     input.push(b'\n');
     input.extend_from_slice(br#"{"id":9,"method":"v3_diagnostics","source_id":1,"source":"x"}"#);
-    let mut reader = OneByteReader {
-        bytes: input,
-        cursor: 0,
-    };
-    let mut writer = Vec::new();
-    let status =
-        run_stdio_session_with_budget_v2(&mut reader, &mut writer, budget(64, 256, 16, 4_096))
-            .expect("bounded session");
-    let responses: Vec<Value> = writer
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_slice(line).expect("response json"))
-        .collect();
+    let (status, responses) = run_reader(
+        OneByteReader {
+            bytes: input,
+            cursor: 0,
+        },
+        budget(64, 256, 16, 4_096),
+    );
     assert_eq!(status, 1);
     assert_eq!(responses.len(), 2);
     assert_eq!(responses[0]["error"]["code"], "frame_limit_exceeded");
@@ -349,9 +378,10 @@ fn response_fallback_has_an_exact_admission_boundary_and_is_emitted() {
         usize::try_from(exact).expect("usize fallback")
     );
 
-    let request =
-        br#"{"id":1,"method":"v3_diagnostics","source_id":1,"source":"show capabilities"}"#;
-    let mut input = Cursor::new(request);
+    let requests =
+        br#"{"id":1,"method":"v3_diagnostics","source_id":1,"source":"show capabilities"}
+{"id":2,"method":"bad","source_id":1,"source":""}"#;
+    let mut input = Cursor::new(requests);
     let mut output = Vec::new();
     let status =
         run_stdio_session_with_budget_v2(&mut input, &mut output, budget(64, 256, 16, exact))
@@ -359,6 +389,10 @@ fn response_fallback_has_an_exact_admission_boundary_and_is_emitted() {
     assert_eq!(status, 1);
     let mut expected = FALLBACK.to_vec();
     expected.push(b'\n');
+    expected.extend_from_slice(
+        br#"{"id":2,"ok":false,"error":{"code":"method_not_allowed","message":"method `bad` is not allowed"}}
+"#,
+    );
     assert_eq!(output, expected);
 
     let below = DiagnosticsServerV2::try_with_budget(budget(64, 256, 16, exact - 1))

@@ -267,8 +267,8 @@ impl DocumentCatalogValidatorV2<'_> {
     /// Seal final catalog facts under the original request root. The complete
     /// retained output and largest producer/diagnostic scratch are admitted
     /// before activation validation or dependency cloning starts.
-    /// Ownership refusals leave the validator unchanged. Once the topology
-    /// and all family references are authenticated, any failure closes it.
+    /// Failure leaves the validator unchanged if it still holds a usable
+    /// topology. If this call consumes its own topology, failure closes it.
     pub fn validate_predeclared_with_request_owner_v3(
         &mut self,
         topology: AdmittedDocumentViewTopologyProofV3,
@@ -277,6 +277,38 @@ impl DocumentCatalogValidatorV2<'_> {
         source_id: SourceIdV2,
         source: &str,
         permit: &FrontendRetainedStoragePermitV3,
+    ) -> Result<AdmittedDocumentCatalogAuthorityV3, DocumentCatalogRequestErrorV3> {
+        let owns_topology = self
+            ._topology_storage
+            .as_ref()
+            .is_some_and(|stored| Arc::ptr_eq(stored, &topology._storage));
+        let result = self.seal_request_catalog_v3(
+            topology,
+            input,
+            root,
+            source_id,
+            source,
+            permit,
+            owns_topology,
+        );
+        if result.is_err()
+            && owns_topology
+            && self.phase == DocumentCatalogPhaseV2::TopologyValidated
+        {
+            self.phase = DocumentCatalogPhaseV2::Failed;
+        }
+        result
+    }
+
+    fn seal_request_catalog_v3(
+        &mut self,
+        topology: AdmittedDocumentViewTopologyProofV3,
+        input: DocumentCatalogFinalInputV3,
+        root: &FrontendRequestMaterializationRootV3<'_>,
+        source_id: SourceIdV2,
+        source: &str,
+        permit: &FrontendRetainedStoragePermitV3,
+        owns_topology: bool,
     ) -> Result<AdmittedDocumentCatalogAuthorityV3, DocumentCatalogRequestErrorV3> {
         permit
             .validate_owner_v3(root, source_id, source)
@@ -293,13 +325,10 @@ impl DocumentCatalogValidatorV2<'_> {
         self.session_key
             .validate_owner_v3(root, source_id, source)
             .map_err(DocumentCatalogRequestErrorV3::Storage)?;
-        if !self
-            ._topology_storage
-            .as_ref()
-            .is_some_and(|stored| Arc::ptr_eq(stored, &topology._storage))
-        {
+        if !owns_topology {
             return Err(DocumentCatalogRequestErrorV3::ForeignTopology);
         }
+
         for reference in &input.family_references {
             reference
                 .target
@@ -312,22 +341,6 @@ impl DocumentCatalogValidatorV2<'_> {
                 return Err(DocumentCatalogRequestErrorV3::Phase);
             }
         }
-
-        let result = self.seal_authenticated_catalog_v3(topology, input, root, source_id, source);
-        if result.is_err() {
-            self.phase = DocumentCatalogPhaseV2::Failed;
-        }
-        result
-    }
-
-    fn seal_authenticated_catalog_v3(
-        &mut self,
-        topology: AdmittedDocumentViewTopologyProofV3,
-        input: DocumentCatalogFinalInputV3,
-        root: &FrontendRequestMaterializationRootV3<'_>,
-        source_id: SourceIdV2,
-        source: &str,
-    ) -> Result<AdmittedDocumentCatalogAuthorityV3, DocumentCatalogRequestErrorV3> {
         let DocumentCatalogFinalInputV3 {
             profile_admissions,
             activations,

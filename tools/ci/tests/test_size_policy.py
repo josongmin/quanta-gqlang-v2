@@ -73,6 +73,20 @@ class FunctionSizePolicyTest(unittest.TestCase):
             "#[cfg(not(test))] #[allow(clippy::too_many_lines)] fn f() {}"
         )), 1)
 
+    def test_nested_tests_directory_does_not_confer_test_scope(self) -> None:
+        production = "crates/fixture/src/owner/tests/production.rs"
+        integration = "crates/fixture/tests/owner/fixture.rs"
+        source = "#[expect(clippy::too_many_lines)] fn f() {}"
+        self.assertEqual(len(self.findings(source, production)), 1)
+        self.assertEqual(self.findings(source, integration), [])
+        self.assertEqual(
+            size_gate.evaluate(
+                {production, integration}, {production: 1201, integration: 1201},
+                {"production": 1200, "test": 2500}, {},
+            ),
+            [f"{production}: 1201 code lines exceeds 1200; split the file"],
+        )
+
     def test_invalid_rust_is_not_silently_accepted(self) -> None:
         with self.assertRaisesRegex(size_gate.SizeGateError, "invalid Rust"):
             self.findings("fn broken( {")

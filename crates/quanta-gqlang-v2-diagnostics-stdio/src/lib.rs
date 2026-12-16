@@ -40,7 +40,7 @@ fn run_with_server<R: Read, W: Write>(
     writer: &mut W,
     server: &DiagnosticsServerV2,
 ) -> Result<u8, std::io::Error> {
-    let frame_limit = usize::try_from(server.budget().max_frame_bytes()).unwrap_or(usize::MAX);
+    let frame_limit = server.frame_limit();
     let mut line = Vec::new();
     let mut overflow = false;
     let mut status = 0_u8;
@@ -54,23 +54,38 @@ fn run_with_server<R: Read, W: Write>(
         if read == 0 {
             break;
         }
-        for byte in chunk.get(..read).ok_or_else(|| {
+        let bytes = chunk.get(..read).ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "reader returned invalid length",
             )
-        })? {
-            if *byte == b'\n' {
-                process_line(server, &line, overflow, writer, &mut status)?;
-                line.clear();
-                overflow = false;
-            } else if !overflow {
-                if line.len() == frame_limit {
+        })?;
+        for fragment in bytes.split_inclusive(|&byte| byte == b'\n') {
+            let terminated = fragment.strip_suffix(b"\n");
+            let payload = terminated.unwrap_or(fragment);
+            if terminated.is_some() && line.is_empty() && !overflow {
+                // Frames contained in this read can be dispatched in place.
+                process_line(
+                    server,
+                    payload,
+                    payload.len() > frame_limit,
+                    writer,
+                    &mut status,
+                )?;
+                continue;
+            }
+            if !overflow {
+                if payload.len() > frame_limit - line.len() {
                     overflow = true;
                     line.clear();
                 } else {
-                    line.push(*byte);
+                    line.extend_from_slice(payload);
                 }
+            }
+            if terminated.is_some() {
+                process_line(server, &line, overflow, writer, &mut status)?;
+                line.clear();
+                overflow = false;
             }
         }
     }
@@ -110,13 +125,7 @@ fn process_line<W: Write>(
     }
     let payload = if overflow {
         *status = 1;
-        server.render_transport_error(ProtocolErrorV2::new(
-            "frame_limit_exceeded",
-            format!(
-                "request exceeds max_frame_bytes {}",
-                server.budget().max_frame_bytes()
-            ),
-        ))
+        server.render_transport_error(server.frame_limit_error())
     } else {
         match server.dispatch(line) {
             Ok(payload) => payload,

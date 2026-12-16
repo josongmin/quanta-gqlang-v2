@@ -4,28 +4,31 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 
-from tools.ci.doctor import DoctorError, read_lock
-from tools.lint.rust_module_guards import TEST_MODULES, module_has_attributes
-from tools.lint.semantic_honesty import cfg_implies_test, node_text, parser
+from tools.ci.doctor import read_lock
+from tools.lint.rust_module_guards import (
+    FEATURE_TEST_MODULES, TEST_MODULES, TEST_SUPPORT, guarded_test_module_paths,
+    validate_feature_test_support,
+)
+from tools.lint.semantic_honesty import is_test_cfg, node_text, parser, production_children
 
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = Path(__file__).with_name("size_policy.json")
-TEST_SUPPORT = "crates/quanta-gqlang-v2-sema/src/test_support.rs"
-TEST_SUPPORT_OWNER = "crates/quanta-gqlang-v2-sema/src/lib.rs"
-TEST_SUPPORT_ATTRIBUTES = {'#[cfg(any(test,feature="test"))]', '#[doc(hidden)]'}
-FEATURE_TEST_MODULES = {
-    "crates/quanta-gqlang-v2-sema/src/test_support/families.rs": "families",
-}
 
 
 class SizeGateError(RuntimeError):
     pass
+
+
+def is_test_source(name: str) -> bool:
+    return (
+        name.split("/", 3)[2:3] == ["tests"] or name == TEST_SUPPORT
+        or name in TEST_MODULES or name in FEATURE_TEST_MODULES
+    )
 
 
 def source_paths(root: Path) -> set[str]:
@@ -35,22 +38,11 @@ def source_paths(root: Path) -> set[str]:
             if path.is_symlink() or not path.is_file():
                 raise SizeGateError("Rust source is redirected or not a file: " + str(path))
             paths.add(path.relative_to(root).as_posix())
-    if TEST_SUPPORT not in paths:
-        raise SizeGateError("test support source is missing")
-    owner = (root / TEST_SUPPORT_OWNER).read_bytes()
-    if not module_has_attributes(owner, "test_support", TEST_SUPPORT_ATTRIBUTES):
-        raise SizeGateError("test support is not guarded by cfg(any(test, feature = \"test\"))")
-    test_support = (root / TEST_SUPPORT).read_bytes()
-    for name, module_name in FEATURE_TEST_MODULES.items():
-        if name not in paths or not module_has_attributes(test_support, module_name, set()):
-            raise SizeGateError("feature-test module is missing from test support: " + name)
-    for name, (owner_name, relative, module_name) in TEST_MODULES.items():
-        if name not in paths:
-            continue
-        owner = (root / owner_name).read_bytes()
-        required = {'#[cfg(test)]', f'#[path="{relative}"]'}
-        if not module_has_attributes(owner, module_name, required):
-            raise SizeGateError("test module is not cfg(test) guarded: " + name)
+    try:
+        validate_feature_test_support(root)
+        guarded_test_module_paths(root)
+    except ValueError as error:
+        raise SizeGateError(str(error)) from error
     return paths
 
 
@@ -123,11 +115,7 @@ def evaluate(paths: set[str], counts: dict[str, int], limits: dict[str, int],
         if name not in counts:
             findings.append(name + ": tokei omitted source")
             continue
-        test_only = (
-            "/tests/" in name or name == TEST_SUPPORT or name in TEST_MODULES
-            or name in FEATURE_TEST_MODULES
-        )
-        limit = limits["test" if test_only else "production"]
+        limit = limits["test" if is_test_source(name) else "production"]
         count = counts[name]
         ceiling = ceilings.get(name)
         if ceiling is not None and ceiling <= limit:
@@ -140,6 +128,8 @@ def evaluate(paths: set[str], counts: dict[str, int], limits: dict[str, int],
             findings.append(name + ": legacy exception is stale; remove it")
     for name in sorted(ceilings.keys() - paths):
         findings.append(name + ": legacy exception names a missing source")
+    for name in sorted(counts.keys() - paths):
+        findings.append(name + ": tokei reported a source outside the size inventory")
     return findings
 
 
@@ -152,23 +142,13 @@ TRIVIA = {"line_comment", "block_comment"}
 LITERALS = {"string_literal", "raw_string_literal", "char_literal"}
 
 
-def _test_attribute(source: bytes, node) -> bool:
-    text = node_text(source, node)
-    match = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", text, re.S)
-    return bool(match and cfg_implies_test(match.group(1)))
-
-
 def _production_attributes(source: bytes, root):
     """Keep actual attributes and macro-emitted attributes outside test scopes."""
     stack = [root]
     while stack:
         scope = stack.pop()
-        children = scope.named_children
-        if any(child.type == "inner_attribute_item" and _test_attribute(source, child)
-               for child in children):
-            continue
         pending = []
-        for child in children:
+        for child in production_children(scope, source):
             if child.type in TRIVIA:
                 continue
             if child.type == "attribute_item":
@@ -178,7 +158,7 @@ def _production_attributes(source: bytes, root):
                 yield child
                 continue
             attrs, pending = pending, []
-            if any(_test_attribute(source, attr) for attr in attrs):
+            if any(is_test_cfg(node_text(source, attr)) for attr in attrs):
                 continue
             yield from attrs
             if child.type == "macro_definition":
@@ -248,9 +228,8 @@ def _overrides(source: bytes, node):
 def function_size_overrides(root: Path, paths: set[str]) -> list[str]:
     findings = []
     rust_parser = parser()
-    test_paths = {TEST_SUPPORT, *TEST_MODULES, *FEATURE_TEST_MODULES}
     for name in sorted(paths):
-        if "/tests/" in name or name in test_paths:
+        if is_test_source(name):
             continue
         source = (root / name).read_bytes()
         tree = rust_parser.parse(source)
@@ -268,7 +247,7 @@ def main() -> int:
         counts = tokei_code_lines(ROOT, read_lock()["tokei"])
         findings = evaluate(paths, counts, limits, ceilings)
         findings.extend(function_size_overrides(ROOT, paths))
-    except (DoctorError, OSError, SizeGateError) as error:
+    except (OSError, RuntimeError) as error:
         print("size gate: " + str(error), file=sys.stderr)
         return 2
     if findings:
