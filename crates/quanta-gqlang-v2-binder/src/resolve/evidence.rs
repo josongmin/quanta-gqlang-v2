@@ -71,3 +71,71 @@ impl BinderEvidenceReaderV3 for BindResultV1 {
         BindResultV1::capture_edges(self, relation_exists)
     }
 }
+
+impl BindResultV1 {
+    /// Look up the first resolved target in traversal order for a node id.
+    #[must_use]
+    pub fn target_of(&self, reference: HirNodeIdV1) -> Option<&ResolvedTargetV1> {
+        if !self.resolution_use_order.is_empty() {
+            let start = self.resolution_use_order.partition_point(|&index| {
+                self.resolutions
+                    .get(index)
+                    .is_some_and(|resolution| resolution.reference < reference)
+            });
+            let first = self
+                .resolution_use_order
+                .iter()
+                .skip(start)
+                .copied()
+                .take_while(|&index| {
+                    self.resolutions
+                        .get(index)
+                        .is_some_and(|resolution| resolution.reference == reference)
+                })
+                .min()?;
+            return self
+                .resolutions
+                .get(first)
+                .map(|resolution| &resolution.target);
+        }
+        self.resolutions
+            .iter()
+            .find(|r| r.reference == reference)
+            .map(|r| &r.target)
+    }
+
+    /// Resolve one authored use exactly. Graph/CHECK references can share an
+    /// enclosing HIR node ID, so callers of those families must not use
+    /// [`Self::target_of`]. Duplicate exact keys fail closed.
+    #[must_use]
+    pub fn target_of_use(
+        &self,
+        reference: HirNodeIdV1,
+        span: SpanV1,
+        name: &str,
+    ) -> Option<&ResolvedTargetV1> {
+        if !self.is_ok() {
+            return None;
+        }
+        let key = (reference, span.start, span.end, name);
+        if !self.resolution_use_order.is_empty() {
+            let position = self
+                .resolution_use_order
+                .binary_search_by_key(&Some(key), |&index| {
+                    self.resolutions.get(index).map(ResolutionV1::use_key)
+                })
+                .ok()?;
+            return self
+                .resolution_use_order
+                .get(position)
+                .and_then(|&index| self.resolutions.get(index))
+                .map(|resolution| &resolution.target);
+        }
+        let mut matches = self
+            .resolutions
+            .iter()
+            .filter(|resolution| resolution.use_key() == key);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(&first.target)
+    }
+}
