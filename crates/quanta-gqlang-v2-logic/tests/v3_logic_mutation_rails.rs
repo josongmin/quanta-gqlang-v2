@@ -22,11 +22,13 @@
 //! 4. `default_max_witnesses` — hardcode an independent cap (the retired
 //!    `DEFAULT_MAX_WITNESSES = 64`).
 //! 5. `discard_tie_break` — drop or change the canonical tie-break.
-//! 6. `erase_waypoint_order` — sort, dedup, or drop resolved waypoints.
 //! 7. `any_endpoint_role` — report an arbitrary endpoint role/subkind.
 //! 8. `admit_missing_depth` — treat a depth-free FIND as admissible.
 //! 9. `missing_witness_contract` — admit a FIND whose witness cap is absent or
 //!    degenerate.
+//!
+//! `erase_waypoint_order` is covered by the exact ordered Taint fixture in
+//! `v3_graph_query_depth_waypoint_conflict.rs`.
 //!
 //! Transaction-UNREACHABLE mutations (zero/over-budget bounds are rejected by
 //! Sema before Logic sees them) are killed by the crate-private owner-unit rails
@@ -40,7 +42,7 @@ use quanta_gqlang_v2_logic::{
     DedupIdentityV1, GraphEndpointRoleV1, GraphQueryContractV2, LogicDiagnosticV1,
     WitnessTieBreakV1,
 };
-use quanta_gqlang_v2_sema::{GraphQueryKindV1, GraphReferenceIdV2, ResolvedGraphReferenceV2};
+use quanta_gqlang_v2_sema::GraphQueryKindV1;
 
 mod support;
 
@@ -78,21 +80,6 @@ const ALL_KINDS: [GraphQueryKindV1; 7] = [
     GraphQueryKindV1::PointsTo,
     GraphQueryKindV1::Summary,
 ];
-
-/// The exact `(role, selector, use-span)` triple of one resolved reference.
-fn facts(
-    reference: &ResolvedGraphReferenceV2,
-) -> (GraphReferenceRoleV2, Option<&str>, (usize, usize)) {
-    let span = reference.use_location().location().span;
-    (
-        reference.role(),
-        reference
-            .target()
-            .host_selector()
-            .map(GraphReferenceIdV2::spelling),
-        (span.start, span.end),
-    )
-}
 
 // Mutation 1 `waypoint_count_as_depth`: a mutant that treats the waypoint count
 // as a path-length bound would ADMIT this shape. It must reject.
@@ -193,37 +180,6 @@ fn tie_break_is_retained_for_every_subkind() {
             "{kind:?}"
         );
     }
-}
-
-// Mutation 6 `erase_waypoint_order`: a mutant that sorted, deduped, or dropped
-// resolved waypoints fails the exact ordered identity assertion.
-#[test]
-fn waypoint_order_and_identity_are_retained() {
-    let request = bounded_query(
-        GraphQueryKindV1::Taint,
-        vec![
-            reference(GraphReferenceRoleV2::Source, "a", 5, 6),
-            reference(GraphReferenceRoleV2::Sink, "b", 10, 11),
-            reference(GraphReferenceRoleV2::Via, "x", 14, 15),
-            reference(GraphReferenceRoleV2::Via, "y", 18, 19),
-            reference(GraphReferenceRoleV2::Through, "z", 22, 23),
-        ],
-        5,
-        0,
-        30,
-    );
-    let document = graph_document(request).expect("fixture");
-    let contract = GraphQueryContractV2::from_resolved(document.graph()).expect("admits");
-    let waypoints: Vec<(GraphReferenceRoleV2, Option<&str>, (usize, usize))> =
-        contract.waypoints().map(facts).collect();
-    assert_eq!(
-        waypoints,
-        vec![
-            (GraphReferenceRoleV2::Via, Some("x"), (14, 15)),
-            (GraphReferenceRoleV2::Via, Some("y"), (18, 19)),
-            (GraphReferenceRoleV2::Through, Some("z"), (22, 23)),
-        ]
-    );
 }
 
 // Mutation 7 `any_endpoint_role`: a mutant that reported an arbitrary role or

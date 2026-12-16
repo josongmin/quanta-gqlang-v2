@@ -98,7 +98,8 @@ fn wrong_nested_root_tree_with_swapped_inner_scan_rejects() {
 // r.value` over records2). The finalizer assembles Dropped and Swapped (it
 // checks membership, uniqueness, and registry identity — not authored count
 // or order) and rejects Duplicate and Foreign outright; the rails below pin
-// exactly what each mutation proves at the algebra boundary.
+// lowering's preservation of admitted mutations. The Sema owner tests
+// exercise the Duplicate and Foreign finalizer refusals.
 
 /// The SemiJoin root's capture edges, cloned for exact vector comparison.
 fn lowered_capture_edges(reference: &ReferenceRelationDocumentV2) -> Vec<TypedCorrelationEdgeV2> {
@@ -193,25 +194,5 @@ fn swapped_capture_edges_lower_in_the_mutated_order() {
     assert_eq!(
         correlations.get(1).unwrap().reference(),
         edges.get(1).unwrap().reference()
-    );
-}
-
-#[test]
-fn duplicate_capture_reference_cannot_become_a_document() {
-    let duplicate =
-        forged_capture_mutation_document_v2(ForgedCaptureEdgeMutationV2::Duplicate).unwrap_err();
-    assert!(
-        duplicate.contains("duplicate correlation reference in one nested relation"),
-        "the real finalizer rejects a duplicate capture reference: {duplicate}"
-    );
-}
-
-#[test]
-fn foreign_capture_reference_cannot_become_a_document() {
-    let foreign =
-        forged_capture_mutation_document_v2(ForgedCaptureEdgeMutationV2::Foreign).unwrap_err();
-    assert!(
-        foreign.contains("correlation reference is foreign to this document's expressions"),
-        "the real finalizer rejects a foreign capture reference: {foreign}"
     );
 }

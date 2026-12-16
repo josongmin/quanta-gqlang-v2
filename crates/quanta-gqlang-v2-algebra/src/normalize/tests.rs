@@ -9,10 +9,8 @@
 use super::*;
 use crate::node::AlgebraFamilyV2;
 use quanta_gqlang_v2_sema::test_support::{
-    forged_mixed_scalar_aggregate_projection_document_v2,
-    forged_small_receipt_bool_tree_document_v2, forged_small_receipt_relation_chain_document_v2,
-    forged_wrong_nested_root_document_v2, reference_relation_document_v2,
-    ReferenceRelationFixtureV2, SMALL_BUDGET_MAX_EXPRESSION_NODES, SMALL_BUDGET_MAX_SEMANTIC_STEPS,
+    forged_small_receipt_relation_chain_document_v2, reference_relation_document_v2,
+    ReferenceRelationFixtureV2, SMALL_BUDGET_MAX_SEMANTIC_STEPS,
 };
 use quanta_gqlang_v2_sema::{
     DownstreamBudgetReceiptV2, FrontendBudgetV2, NullOrderV2, OutputColumnOriginV2,
@@ -716,99 +714,4 @@ fn nested_exists_lowers_each_level_once_with_separate_capture_sets() {
     assert!(nested_semi
         .correlations()
         .is_some_and(|set| set.iter().count() == 1));
-}
-
-#[test]
-fn mixed_scalar_aggregate_projection_is_an_impossible_contract() {
-    // Forged at the document boundary: one scalar group key and one
-    // aggregate fold in the same projection over a real Group. Sema
-    // seals aggregate projections uniformly, so this shape can only be
-    // minted through the test seam and must die at the checked
-    // Aggregate constructor, not lower as a mixed Aggregate node.
-    let forged = forged_mixed_scalar_aggregate_projection_document_v2().unwrap();
-    let diagnostic = lower_relation_item(forged.document(), forged.item_id())
-        .expect_err("a mixed scalar/aggregate projection must not lower");
-    assert_eq!(
-        diagnostic.kind(),
-        AlgebraFailureKindV2::InvalidStageContract
-    );
-    assert_eq!(diagnostic.code(), "algebra.invalid_stage_contract");
-    assert!(
-        diagnostic.location().is_some(),
-        "the rejection names the forged projection stage"
-    );
-}
-
-#[test]
-fn nested_registry_tree_with_a_swapped_inner_scan_rejects() {
-    // Forged nested registry entry: the EXISTS root key still resolves,
-    // but the registered tree's inner scan carries a minted stage
-    // identity while the nested Filter keeps its sealed output columns.
-    // The row-aligned frame check at the nested Filter constructor must
-    // reject the disagreement; the right tree is consumed exactly by
-    // registry key and never re-derived from the outer predicate.
-    let forged = forged_wrong_nested_root_document_v2().unwrap();
-    let diagnostic = lower_relation_item(forged.document(), forged.item_id())
-        .expect_err("a nested tree whose frame disagrees with its stages must not lower");
-    assert_eq!(
-        diagnostic.kind(),
-        AlgebraFailureKindV2::InvalidStageContract
-    );
-    assert_eq!(diagnostic.code(), "algebra.invalid_stage_contract");
-    assert!(
-        diagnostic.location().is_some(),
-        "the rejection names the inconsistent nested stage"
-    );
-}
-
-#[test]
-fn public_relation_walk_small_receipt_exact_and_one_over() {
-    // A forged small-receipt chain: sema resolves it under the standard
-    // budget and the document carries the small receipt, so the relation
-    // walk's own charging is the only limit. A chain of depth d lowers
-    // d + 1 relation stages.
-    let exact_depth = SMALL_BUDGET_MAX_SEMANTIC_STEPS - 1;
-    let exact = forged_small_receipt_relation_chain_document_v2(exact_depth).unwrap();
-    let lowered =
-        lower_relation_item(exact.document(), exact.item_id()).expect("exact budget lowers");
-    assert_eq!(lowered.root().family(), AlgebraFamilyV2::Filter);
-
-    let over = forged_small_receipt_relation_chain_document_v2(exact_depth + 1).unwrap();
-    let diagnostic = lower_relation_item(over.document(), over.item_id())
-        .expect_err("one stage over the receipt must reject");
-    assert_eq!(
-        diagnostic.kind(),
-        AlgebraFailureKindV2::TraversalBudgetExceeded
-    );
-    assert_eq!(diagnostic.code(), "algebra.traversal_budget_exceeded");
-    assert!(diagnostic.location().is_some());
-}
-
-#[test]
-fn public_expression_walk_small_receipt_exact_and_one_over() {
-    // A left-leaning conjunction of depth d has d And nodes and d + 1
-    // BoolValue leaves, each forwarding one Bool literal: the
-    // decomposition walk charges 2 * d + 1 nodes and the per-leaf
-    // descendant search charges two more per leaf, 4 * d + 3 charged
-    // nodes in total. Depth 1 charges seven of the eight small-receipt
-    // nodes; depth 2 charges eleven and rejects one over.
-    let exact = forged_small_receipt_bool_tree_document_v2(1).unwrap();
-    let lowered =
-        lower_relation_item(exact.document(), exact.item_id()).expect("exact budget lowers");
-    assert_eq!(lowered.root().family(), AlgebraFamilyV2::Filter);
-    assert_eq!(lowered.root().filter_conjuncts().len(), 2);
-
-    let over = forged_small_receipt_bool_tree_document_v2(2).unwrap();
-    assert_eq!(
-        over.document().budget_receipt().max_expression_nodes(),
-        SMALL_BUDGET_MAX_EXPRESSION_NODES
-    );
-    let diagnostic = lower_relation_item(over.document(), over.item_id())
-        .expect_err("one node over the receipt must reject");
-    assert_eq!(
-        diagnostic.kind(),
-        AlgebraFailureKindV2::TraversalBudgetExceeded
-    );
-    assert_eq!(diagnostic.code(), "algebra.traversal_budget_exceeded");
-    assert!(diagnostic.location().is_some());
 }

@@ -322,6 +322,10 @@ fn expression_walk_small_receipt_admits_below_limit_and_rejects_next_tree() {
     );
 
     let over = forged_small_receipt_bool_tree_document_v2(2).unwrap();
+    assert_eq!(
+        over.document().budget_receipt().max_expression_nodes(),
+        SMALL_BUDGET_MAX_EXPRESSION_NODES
+    );
     let diagnostic = match lower_relation_item(over.document(), over.item_id()) {
         Ok(_) => panic!("the next representable tree over the receipt must not lower"),
         Err(diagnostic) => diagnostic,

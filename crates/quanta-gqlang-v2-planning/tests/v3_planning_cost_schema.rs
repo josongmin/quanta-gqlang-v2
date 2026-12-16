@@ -45,27 +45,6 @@ fn fixed_cost_field_names_are_stable_verbatim() {
     assert_eq!(SemanticCostV2::FIELD_NAMES, EXPECTED_FIELD_NAMES);
 }
 
-#[test]
-fn there_are_exactly_four_cost_fields() {
-    assert_eq!(SemanticCostV2::FIELD_NAMES.len(), 4);
-    // The dead V1 success field must have no spelling left, and no physical
-    // estimate dimension may appear in the host-agnostic schema.
-    for deleted in [
-        "unsupported_reason_code",
-        "cpu",
-        "memory",
-        "io",
-        "network",
-        "coordination",
-        "estimated_rows",
-    ] {
-        assert!(
-            !SemanticCostV2::FIELD_NAMES.contains(&deleted),
-            "the fixed cost schema must not carry `{deleted}`"
-        );
-    }
-}
-
 /// The canonical `fields()` iterator is the CLI renderer's input, so it must
 /// agree with `FIELD_NAMES` elementwise and render the plan's exact class
 /// keywords — not merely four non-empty strings.

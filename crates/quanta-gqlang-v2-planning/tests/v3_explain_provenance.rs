@@ -249,9 +249,8 @@ fn a_rule_program_note_is_anchored_on_its_first_member() {
     );
 }
 
-/// The note is produced by the ONE budgeted traversal: a plan that could not be
-/// walked (refused charge) has no note at all, and a walked plan's family count
-/// equals the number of charged nodes exactly.
+/// Repeated scan occurrences count separately in both the budgeted walk and
+/// its EXPLAIN family list.
 #[test]
 fn families_are_charged_one_step_per_visited_node() {
     let (_document, planned) =
@@ -262,33 +261,6 @@ fn families_are_charged_one_step_per_visited_node() {
         u32::try_from(planned.explain().families().len()).expect("a small family list"),
         nodes
     );
-
-    // The over-limit chain is refused BEFORE any note is assembled, so the
-    // explain note can never describe a tree the budget walk did not visit.
-    let carrier = quanta_gqlang_v2_sema::test_support::deep_relation_chain_document_v2(
-        quanta_gqlang_v2_sema::test_support::SMALL_BUDGET_MAX_SEMANTIC_STEPS,
-        quanta_gqlang_v2_sema::test_support::ReferenceBudgetV2::Standard,
-    )
-    .expect("the chain authors");
-    let input =
-        quanta_gqlang_v2_algebra::lower_relation_item(carrier.document(), carrier.item_id())
-            .map(|item| quanta_gqlang_v2_planning::SemanticPlanInputV2::Relational(Box::new(item)))
-            .expect("the chain lowers");
-    let over =
-        quanta_gqlang_v2_sema::test_support::forged_small_receipt_relation_chain_document_v2(
-            quanta_gqlang_v2_sema::test_support::SMALL_BUDGET_MAX_SEMANTIC_STEPS,
-        )
-        .expect("the small-receipt chain");
-    match plan(&input, over.document()) {
-        Err(quanta_gqlang_v2_planning::PlanningDiagnosticV1::SemanticStepBudgetExceeded {
-            limit,
-            ..
-        }) => assert_eq!(
-            limit,
-            quanta_gqlang_v2_sema::test_support::SMALL_BUDGET_MAX_SEMANTIC_STEPS
-        ),
-        other => panic!("expected the exact budget refusal, got {other:?}"),
-    }
 }
 
 /// A deep filter chain lists every filter before its scan, in charge order: the

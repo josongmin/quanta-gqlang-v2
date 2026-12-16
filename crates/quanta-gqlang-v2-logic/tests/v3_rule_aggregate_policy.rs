@@ -114,7 +114,7 @@ fn reject_all_policy_rejects_every_spelling() {
 
 // The same totality holds through the real SCC path: an aggregate that folds a
 // recursive predicate rejects for every spelling, and the rendered function is
-// the spelling that was projected.
+// the spelling that was projected, including the formerly admitted min/max.
 #[test]
 fn recursive_aggregate_rejects_for_every_spelling_through_scc() {
     let l = checked_locations(4);
@@ -135,21 +135,6 @@ fn recursive_aggregate_rejects_for_every_spelling_through_scc() {
             }
             other => panic!("expected RecursiveAggregate, got {other:?}"),
         }
-    }
-}
-
-// Oracle kill: V1 asserted that `min` (and `max`) over recursion ADMITS as a
-// monotone lattice fold. This packet requires the opposite, so both spellings
-// must reject through the same fixed policy.
-#[test]
-fn v1_min_max_recursion_admission_is_dead() {
-    let l = checked_locations(4);
-    for spelling in ["min", "max"] {
-        let program = self_aggregate(spelling, &l[1]);
-        let error = stratify(&program, &generous())
-            .expect_err("the V1 min/max recursion admission is deleted");
-        assert_eq!(error.code(), "logic.recursive_aggregate");
-        assert_eq!(error.span(), &l[1]);
     }
 }
 
