@@ -20,7 +20,7 @@ class FuzzSmokeTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.state = self.root / "target/fuzz-smoke"
         self.target_dir = self.root / "custom-target"
         self.executable = self.target_dir / self.HOST / "release/surface_document"
