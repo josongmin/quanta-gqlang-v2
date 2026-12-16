@@ -8,38 +8,19 @@ use super::*;
 use crate::{NullOrderV2, RelationExistsPolarityV2, SortDirectionV2};
 
 #[test]
-fn every_positive_fixture_variant_resolves() -> Result<(), String> {
+fn reference_relations_without_local_shape_oracles_resolve() -> Result<(), String> {
     let variants = [
         ReferenceRelationFixtureV2::Scan,
         ReferenceRelationFixtureV2::Filter,
         ReferenceRelationFixtureV2::CrossJoin,
         ReferenceRelationFixtureV2::Exists,
         ReferenceRelationFixtureV2::NotExists,
-        ReferenceRelationFixtureV2::ProjectMultipleExpressions,
-        ReferenceRelationFixtureV2::InnerJoinOn,
-        ReferenceRelationFixtureV2::SelfJoinInner,
-        ReferenceRelationFixtureV2::GroupedAggregateSum,
-        ReferenceRelationFixtureV2::GroupedAggregateTwoPartitionKeys,
-        ReferenceRelationFixtureV2::ScalarCountStar,
-        ReferenceRelationFixtureV2::SortAsc,
-        ReferenceRelationFixtureV2::SortDesc,
-        ReferenceRelationFixtureV2::SortNullsLastNullableField,
-        ReferenceRelationFixtureV2::SortMultiKeyMixedDirections,
-        ReferenceRelationFixtureV2::SortAliasKeyed,
-        ReferenceRelationFixtureV2::SortByProjectedExpression,
-        ReferenceRelationFixtureV2::CorrelatedExists,
-        ReferenceRelationFixtureV2::CorrelatedNotExists,
-        ReferenceRelationFixtureV2::ConjunctiveExistsPair,
-        ReferenceRelationFixtureV2::DisjunctiveExistsPair,
-        ReferenceRelationFixtureV2::NegatedExists,
-        ReferenceRelationFixtureV2::ExistsWithBoolConjunct,
-        ReferenceRelationFixtureV2::NestedExistsTwoLevels,
         ReferenceRelationFixtureV2::ExistsWithMultiplicativeRight,
         ReferenceRelationFixtureV2::AsymmetricJoinPreorder,
     ];
     for fixture in variants {
         let reference = reference_relation_document_v2(fixture)?;
-        assert!(relation_item(reference.document(), reference.item_id()).is_ok());
+        relation_item(reference.document(), reference.item_id())?;
     }
     Ok(())
 }

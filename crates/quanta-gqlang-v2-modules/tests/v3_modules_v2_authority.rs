@@ -6,10 +6,9 @@
 
 const OWNER_LOCAL_AUTHORITY_CHAIN_LEN: usize = 16;
 const STACK_SAFETY_AUTHORITY_CHAIN_LEN: usize = 256;
-const STACK_SAFETY_CHILD: &str = "QGLANG_MODULES_STACK_SAFETY_CHILD";
 
-#[path = "../../../tools/test_support/process.rs"]
-mod process;
+#[path = "../../../tools/test_support/exact_test_child.rs"]
+mod exact_test_child;
 
 fn chain_steps(nodes: usize) -> usize {
     nodes * (nodes - 1) / 2 + nodes - 1
@@ -286,52 +285,30 @@ fn module_catalog_pack_graphs_are_deterministic_and_budget_exact() {
 
 #[test]
 fn deep_module_catalog_pack_graphs_are_stack_safe() {
-    if std::env::var_os(STACK_SAFETY_CHILD).is_some() {
-        std::thread::Builder::new()
-            .name("deep-modules-owner".into())
-            .stack_size(128 * 1024)
-            .spawn(|| {
-                let depth = STACK_SAFETY_AUTHORITY_CHAIN_LEN;
-                let exact = chain_steps(depth);
+    exact_test_child::run_cases(
+        "deep_module_catalog_pack_graphs_are_stack_safe",
+        &["module_catalog_pack"],
+        |_| {
+            std::thread::Builder::new()
+                .name("deep-modules-owner".into())
+                .stack_size(128 * 1024)
+                .spawn(|| {
+                    let depth = STACK_SAFETY_AUTHORITY_CHAIN_LEN;
+                    let exact = chain_steps(depth);
 
-                let modules = seal_module_chain(depth, false, exact).unwrap();
-                assert_eq!(modules.len(), depth * 2 - 1);
+                    let modules = seal_module_chain(depth, false, exact).unwrap();
+                    assert_eq!(modules.len(), depth * 2 - 1);
 
-                let catalog = seal_catalog_chain(depth, false, exact).unwrap();
-                assert_eq!(catalog.len(), depth);
+                    let catalog = seal_catalog_chain(depth, false, exact).unwrap();
+                    assert_eq!(catalog.len(), depth);
 
-                let pack_exact = exact + depth * 3;
-                assert_ne!(seal_pack_chain(depth, false, pack_exact).unwrap(), [0; 32]);
-            })
-            .expect("deep modules thread starts")
-            .join()
-            .expect("deep modules thread completes without stack overflow");
-        return;
-    }
-
-    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
-    command
-        .args([
-            "--exact",
-            "deep_module_catalog_pack_graphs_are_stack_safe",
-            "--nocapture",
-        ])
-        .env(STACK_SAFETY_CHILD, "1")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child = command.spawn().expect("deep modules child process starts");
-    let output = process::wait_bounded(child, None, std::time::Duration::from_secs(10))
-        .expect("deep modules child process finishes within watchdog");
-    assert!(
-        output.status.success(),
-        "deep modules child status: {}; stderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"),
-        "deep modules child selected zero or multiple tests: {stdout}"
+                    let pack_exact = exact + depth * 3;
+                    assert_ne!(seal_pack_chain(depth, false, pack_exact).unwrap(), [0; 32]);
+                })
+                .expect("deep modules thread starts")
+                .join()
+                .expect("deep modules thread completes without stack overflow");
+        },
     );
 }
 

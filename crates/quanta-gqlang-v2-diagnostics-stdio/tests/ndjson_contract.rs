@@ -4,6 +4,7 @@
     reason = "wire contract tests inspect exact response positions"
 )]
 
+use std::cell::Cell;
 use std::io::{self, Cursor, Read, Write};
 
 use quanta_gqlang_v2_diagnostics_stdio::run_stdio_session_v2;
@@ -459,17 +460,70 @@ fn reader_and_writer_failures_are_returned_without_being_reclassified() {
 
 #[test]
 fn every_response_is_flushed_before_the_next_request() {
-    let stream = format!("{}\n{}\n", valid(1), valid(2));
-    let mut input = Cursor::new(stream.as_bytes());
-    let mut writer = FailingWriter {
-        calls: 0,
-        fail_at: usize::MAX,
-        fail_flush: false,
-        flushes: 0,
+    struct Client<'a> {
+        requests: std::array::IntoIter<String, 2>,
+        sent: usize,
+        flushed: &'a Cell<usize>,
+    }
+
+    impl Read for Client<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.flushed.get() != self.sent {
+                return Err(io::Error::other(
+                    "read attempted before flushing the previous response",
+                ));
+            }
+            let Some(request) = self.requests.next() else {
+                return Ok(0);
+            };
+            if request.len() > buffer.len() {
+                return Err(io::Error::other("fixture request must fit one read"));
+            }
+            self.sent += 1;
+            request.as_bytes().read(buffer)
+        }
+    }
+
+    struct ReplyPipe<'a> {
+        pending: Vec<u8>,
+        flushed: &'a Cell<usize>,
+    }
+
+    impl Write for ReplyPipe<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.pending.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            let frame = self
+                .pending
+                .strip_suffix(b"\n")
+                .filter(|frame| !frame.contains(&b'\n'))
+                .ok_or_else(|| io::Error::other("flush must include exactly one complete frame"))?;
+            let response: Value = serde_json::from_slice(frame)?;
+            let next = self.flushed.get() + 1;
+            if response["id"] != next {
+                return Err(io::Error::other(format!("unexpected response {response}")));
+            }
+            self.pending.clear();
+            self.flushed.set(next);
+            Ok(())
+        }
+    }
+
+    let flushed = Cell::new(0);
+    let mut input = Client {
+        requests: [format!("{}\n", valid(1)), format!("{}\n", valid(2))].into_iter(),
+        sent: 0,
+        flushed: &flushed,
+    };
+    let mut writer = ReplyPipe {
+        pending: Vec::new(),
+        flushed: &flushed,
     };
     let status = run_stdio_session_v2(&mut input, &mut writer).expect("flushed session");
     assert_eq!(status, 0);
-    assert_eq!(writer.flushes, 2, "one flush per emitted NDJSON response");
+    assert_eq!(flushed.get(), 2, "one flush per emitted NDJSON response");
 }
 
 #[test]

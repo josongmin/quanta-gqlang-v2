@@ -9,7 +9,7 @@ use quanta_gqlang_v2_hir::{
     EvidenceModeV1, ExplainHirV1, GraphConstraintsV1, GraphEndpointsV1, GraphQueryHirV1,
     GraphQueryKindV1, GraphRefV1, HirBuilderV1, HirDocumentV1, HirNodeIdV1, LegalityHirV1,
     LocatedSpanV2, PathSegmentV1, ProgramItemHirV1, ProjectionItemV1, SampleHirV1, SampleModeV1,
-    SourceIdV2, SourceRegistrationV2, SourceRegistryViewV2, SpanV1, TruthModeV1,
+    SourceIdV2, SourceRegistrationV2, SourceRegistryViewV2, SpanV1, TruthModeV1, ViewBodyV1,
 };
 use quanta_gqlang_v2_modules::{
     CurrentModuleSelectionInputV2, ExternalCatalogAssetInputV2, ExternalCatalogPayloadInputV2,
@@ -178,7 +178,7 @@ fn assert_composition_source(
     clippy::panic,
     reason = "wrong semantic variant must fail this owner test"
 )]
-fn sequential_query_lets_retain_exact_owner_ordinal_rows_and_scan_sources() {
+fn sequential_query_lets_keep_their_scan_sources_across_catalog_name_collisions() {
     let builder = HirBuilderV1::new();
     let first_root =
         builder.relation_source("records", SpanV1::new(12, 19), None, SpanV1::new(12, 19));
@@ -189,8 +189,10 @@ fn sequential_query_lets_retain_exact_owner_ordinal_rows_and_scan_sources() {
     let second_root_id = second_root.id;
     let second_query = builder.query(second_root, None, SpanV1::new(30, 39));
     let second_query_id = second_query.id;
+    // The host catalog has a Check named check1. This body source binds to
+    // the LET even though a catalog lookup would reject the name as non-View.
     let body_root =
-        builder.relation_source("second", SpanV1::new(48, 54), None, SpanV1::new(48, 54));
+        builder.relation_source("check1", SpanV1::new(48, 54), None, SpanV1::new(48, 54));
     let body_root_id = body_root.id;
     let body_query = builder.query(body_root, None, SpanV1::new(44, 54));
     let body_query_id = body_query.id;
@@ -205,18 +207,48 @@ fn sequential_query_lets_retain_exact_owner_ordinal_rows_and_scan_sources() {
                 CompositionProducerV1::Query(Box::new(first_query)),
             ),
             CompositionBindingV1::new(
-                "second",
+                "check1",
                 SpanV1::new(23, 29),
                 CompositionProducerV1::Query(Box::new(second_query)),
             ),
         ],
-        "second",
+        "check1",
         SpanV1::new(60, 66),
         CompositionBodyV1::Query(Box::new(body_query)),
     );
 
-    let document = resolve(composition, 66).unwrap();
-    let item_id = SemanticItemIdV2::new(SourceIdV2::from_raw(9), composition_id);
+    // The second producer's FROM first has a same-schema View candidate.
+    // An unbound FROM first in the same document must still use that View.
+    let view_body = builder.query(
+        builder.relation_source("later", SpanV1::new(82, 87), None, SpanV1::new(82, 87)),
+        None,
+        SpanV1::new(77, 87),
+    );
+    let view_id = HirNodeIdV1::from_raw(101);
+    let view = CatalogDeclHirV1::new(
+        view_id,
+        SpanV1::new(67, 87),
+        "first",
+        SpanV1::new(72, 77),
+        CatalogPayloadV1::View(ViewBodyV1::Inline(Box::new(view_body))),
+    );
+    let view_consumer = builder.query(
+        builder.relation_source("first", SpanV1::new(93, 98), None, SpanV1::new(93, 98)),
+        None,
+        SpanV1::new(88, 98),
+    );
+    let view_consumer_id = view_consumer.id;
+    let document = resolve_items(
+        vec![
+            ProgramItemHirV1::Composition(Box::new(composition)),
+            ProgramItemHirV1::CatalogDecl(Box::new(view)),
+            ProgramItemHirV1::Query(Box::new(view_consumer)),
+        ],
+        98,
+    )
+    .unwrap();
+    let source_id = SourceIdV2::from_raw(9);
+    let item_id = SemanticItemIdV2::new(source_id, composition_id);
     let SemanticItemV2::Composition(composition) = document.item(item_id).unwrap() else {
         panic!("typed Composition expected");
     };
@@ -259,7 +291,11 @@ fn sequential_query_lets_retain_exact_owner_ordinal_rows_and_scan_sources() {
         0,
     );
     assert_eq!(second.root().key().node_id, second_root_id);
-    assert_eq!(second.output().provenance().iter().count(), 1);
+    assert!(second
+        .output()
+        .provenance()
+        .iter()
+        .eq(second.root().source()));
     let ResolvedCompositionBodyV2::Query(body) = composition.body() else {
         panic!("Composition body must retain its Query");
     };
@@ -272,6 +308,21 @@ fn sequential_query_lets_retain_exact_owner_ordinal_rows_and_scan_sources() {
         1,
     );
     assert_eq!(body.root().key().node_id, body_root_id);
+    assert!(body.output().provenance().iter().eq(body.root().source()));
+    let Some(SemanticItemV2::Catalog(view)) =
+        document.item(SemanticItemIdV2::new(source_id, view_id))
+    else {
+        panic!("catalog View expected");
+    };
+    let Some(SemanticItemV2::Relation(view_consumer)) =
+        document.item(SemanticItemIdV2::new(source_id, view_consumer_id))
+    else {
+        panic!("View consumer relation expected");
+    };
+    assert!(matches!(
+        view_consumer.root().source(),
+        Some(ResolvedRelationSourceKindV2::View(id)) if id == view.asset_id()
+    ));
 }
 
 #[test]

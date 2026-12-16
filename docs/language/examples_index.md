@@ -42,9 +42,11 @@ Notes:
 1. all examples are read-only
 2. no runtime truth is implied by example inclusion
 3. experimental catalog/detail surfaces remain typed frontend examples only
-4. CLI `fmt --file` succeeds for these sources; CLI `query --file` uses open
-   authority and reports `incomplete` with exit code 1 rather than executing
-5. conformance checks all 18 shipped files under test-owned closed authority:
+4. conformance checks bounded formatting and open analysis for all 18 shipped
+   files. Open analysis retains one blocked item and reports `incomplete`.
+   The CLI checks `fmt --file` and `query --file` on the composition example,
+   including stdout, empty stderr and exit codes 0 and 1 respectively.
+5. conformance also checks all 18 shipped files under test-owned closed authority:
    10 produce frontend plans, seven declarations or activations retain typed
    non-plan outcomes, and `export/sarif` rejects its unbound `strict` profile at
    the authored span. These are frontend results, not runtime results

@@ -23,7 +23,7 @@ pub(super) fn materialize_source_order(
     authority: &ClosedFrontendAuthorityV2,
     extended: &quanta_gqlang_v2_hir::ExtendedSourceRegistryViewV2,
     predeclared: &SourceCatalogAssetsV3,
-    inline_views: &mut InlineViewPlanV2,
+    inline_views: &mut InlineViewPlanV2<'_>,
     validator: &mut DocumentCatalogValidatorV2<'_>,
     steps: &mut SemanticStepCounterV2,
     prepared: PreparedBodyTypesV2,

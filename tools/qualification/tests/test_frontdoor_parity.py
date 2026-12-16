@@ -171,12 +171,49 @@ class FrontdoorParityOutputTest(unittest.TestCase):
         mixed = subprocess.CompletedProcess([], 0, stdout=valid, stderr=b"unexpected")
         with patch("tools.test_frontdoor_parity.run", return_value=mixed):
             with self.assertRaisesRegex(RuntimeError, "transport failed"):
-                parse_stdio(Path("/unused/stdio"), "invalid", self.env)
+                parse_stdio(Path("/unused/stdio"), {"parity": "invalid"}, self.env)
         duplicate = valid.replace(b'"ok":true,', b'"ok":true,"ok":true,')
         result = subprocess.CompletedProcess([], 0, stdout=duplicate, stderr=b"")
         with patch("tools.test_frontdoor_parity.run", return_value=result):
             with self.assertRaisesRegex(ValueError, "duplicate diagnostics stdio JSON key"):
-                parse_stdio(Path("/unused/stdio"), "invalid", self.env)
+                parse_stdio(Path("/unused/stdio"), {"parity": "invalid"}, self.env)
+
+    def test_stdio_requests_share_one_session_and_frames_match_in_order(self):
+        sources = {"one": "show capabilities", "two": "let 이름 = 1"}
+
+        def frame(request_id, status):
+            return (json.dumps({
+                "id": request_id, "ok": True, "method": "v3_diagnostics",
+                "analysis_status": status, "diagnostics": [],
+            }) + "\n").encode()
+
+        first, second = frame("one", "incomplete"), frame("two", "error")
+        binary = Path("/unused/stdio")
+        valid = subprocess.CompletedProcess([], 0, stdout=first + second, stderr=b"")
+        with patch("tools.test_frontdoor_parity.run", return_value=valid) as run:
+            parsed = parse_stdio(binary, sources, self.env)
+        run.assert_called_once()
+        requests = [json.loads(line) for line in run.call_args.kwargs["stdin"].splitlines()]
+        self.assertEqual(requests, [
+            {"id": name, "method": "v3_diagnostics", "source_id": 0, "source": source}
+            for name, source in sources.items()
+        ])
+        self.assertEqual(parsed, {
+            "one": {"analysis_status": "incomplete", "diagnostics": []},
+            "two": {"analysis_status": "error", "diagnostics": []},
+        })
+
+        for output, error in (
+            (second + first, "unexpected diagnostics stdio response for 'one'"),
+            (first + first, "unexpected diagnostics stdio response for 'two'"),
+            (first, "1 frames for 2 requests"),
+            (first + second + first, "3 frames for 2 requests"),
+        ):
+            with self.subTest(error=error):
+                mutant = subprocess.CompletedProcess([], 0, stdout=output, stderr=b"")
+                with patch("tools.test_frontdoor_parity.run", return_value=mutant):
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        parse_stdio(binary, sources, self.env)
 
 
 if __name__ == "__main__":

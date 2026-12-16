@@ -141,24 +141,30 @@ def parse_cli(executable: Path, source: str, env: dict[str, str]) -> dict[str, o
             raise ValueError(f"empty or duplicate CLI output key: {key!r}")
         fields[key] = value
     expected = {"analysis.status", "analysis.diagnostic_count"}
+    cli_document = None
     if is_failure:
         expected.add("cli.error.class")
         if fields.get("cli.error.class") != "command" or fields.get("analysis.status") != "error":
             raise ValueError("unexpected CLI failure envelope")
     else:
         expected.update(("analysis.source_id", "analysis.item_count", "analysis.unresolved_count"))
-        nonnegative_int(fields["analysis.source_id"], "analysis.source_id")
-        nonnegative_int(fields["analysis.unresolved_count"], "analysis.unresolved_count")
+        if nonnegative_int(fields["analysis.source_id"], "analysis.source_id") != 0:
+            raise ValueError("CLI query lost its source ID 0")
+        unresolved_count = nonnegative_int(
+            fields["analysis.unresolved_count"], "analysis.unresolved_count"
+        )
         item_count = nonnegative_int(fields["analysis.item_count"], "analysis.item_count")
+        items = []
         for index in range(item_count):
             prefix = f"item[{index}]"
             status_key = f"{prefix}.status"
             expected.add(status_key)
             status = fields[status_key]
+            blocked_diagnostics = None
             if status == "blocked":
                 count_key = f"{prefix}.diagnostic_count"
                 expected.add(count_key)
-                nonnegative_int(fields[count_key], count_key)
+                blocked_diagnostics = nonnegative_int(fields[count_key], count_key)
             elif status == "not_applicable":
                 expected.add(f"{prefix}.no_plan_reason")
             elif status == "complete":
@@ -181,6 +187,8 @@ def parse_cli(executable: Path, source: str, env: dict[str, str]) -> dict[str, o
                     expected.update(plan_keys)
             else:
                 raise ValueError(f"unknown CLI item status: {status!r}")
+            items.append((status, blocked_diagnostics))
+        cli_document = {"unresolved_count": unresolved_count, "items": items}
     count = nonnegative_int(fields["analysis.diagnostic_count"], "analysis.diagnostic_count")
     diagnostics = []
     for index in range(count):
@@ -207,24 +215,28 @@ def parse_cli(executable: Path, source: str, env: dict[str, str]) -> dict[str, o
         )
     return {
         "process_status": result.returncode,
+        "cli_document": cli_document,
         "analysis_status": fields["analysis.status"],
         "diagnostics": diagnostics,
     }
 
 
 def parse_stdio(
-    executable: Path, source: str, env: dict[str, str],
-) -> dict[str, object]:
-    request = {
-        "id": "parity",
-        "method": "v3_diagnostics",
-        "source_id": 0,
-        "source": source,
-    }
+    executable: Path, sources: dict[str, str], env: dict[str, str],
+) -> dict[str, dict[str, object]]:
+    if not sources:
+        raise ValueError("front-door parity requires at least one request")
+    request_lines = (
+        json.dumps(
+            {"id": request_id, "method": "v3_diagnostics", "source_id": 0, "source": source},
+            separators=(",", ":"),
+        )
+        for request_id, source in sources.items()
+    )
     result = run(
         [str(executable)],
         env=env,
-        stdin=(json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"),
+        stdin=("".join(line + "\n" for line in request_lines)).encode("utf-8"),
     )
     if result.returncode != 0 or result.stderr:
         raise RuntimeError(
@@ -232,9 +244,18 @@ def parse_stdio(
             f"stdout={result.stdout!r} stderr={result.stderr!r}"
         )
     lines = physical_lines(result.stdout)
-    if len(lines) != 1:
-        raise RuntimeError(f"diagnostics stdio emitted {len(lines)} frames")
+    if len(lines) != len(sources):
+        raise RuntimeError(
+            f"diagnostics stdio emitted {len(lines)} frames for {len(sources)} requests"
+        )
 
+    return {
+        request_id: parse_stdio_frame(line, request_id)
+        for request_id, line in zip(sources, lines)
+    }
+
+
+def parse_stdio_frame(line: str, request_id: str) -> dict[str, object]:
     def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
         for key, value in pairs:
@@ -243,15 +264,15 @@ def parse_stdio(
             result[key] = value
         return result
 
-    response = json.loads(lines[0], object_pairs_hook=unique_object)
+    response = json.loads(line, object_pairs_hook=unique_object)
     if (
         not isinstance(response, dict)
         or set(response) != {"id", "ok", "method", "analysis_status", "diagnostics"}
-        or response.get("id") != "parity"
+        or response.get("id") != request_id
         or response.get("ok") is not True
         or response.get("method") != "v3_diagnostics"
     ):
-        raise RuntimeError(f"diagnostics stdio rejected parity request: {response!r}")
+        raise RuntimeError(f"unexpected diagnostics stdio response for {request_id!r}: {response!r}")
     if not isinstance(response["diagnostics"], list):
         raise ValueError("diagnostics stdio diagnostics is not a list")
     expected_diagnostic = {
@@ -326,31 +347,46 @@ def main() -> int:
 
     deep = "let x = " + ("(" * 70) + "1" + (")" * 70)
     cases = {
-        # name: (source, expected shared status, minimum diagnostic count)
-        "multi-diagnostic-incomplete": ("show capabilities", "incomplete", 3),
-        "invalid-root": ("totally not a qglang root", "error", 1),
-        "unicode-byte-span": ("let 이름 = 1", "error", 1),
-        "multi-item": ("let x = 1; show capabilities", "incomplete", 3),
-        "mixed-valid-invalid": ("let x = 1; totally not a qglang root", "error", 1),
-        "expression-depth-resource": (deep, "error", 1),
+        # (source, shared status, minimum diagnostics, CLI stdout blocked items).
+        # None requires the stderr-only command failure envelope.
+        "multi-diagnostic-incomplete": ("show capabilities", "incomplete", 3, 1),
+        "invalid-root": ("totally not a qglang root", "error", 1, None),
+        "unicode-byte-span": ("let 이름 = 1", "error", 1, None),
+        "multi-item": ("let x = 1; show capabilities", "incomplete", 3, 2),
+        "mixed-valid-invalid": ("let x = 1; totally not a qglang root", "error", 1, None),
+        "expression-depth-resource": (deep, "error", 1, None),
         "composition": (
             "let suspects = find taint a.b -> c.d | depth=2 "
             "find taint api.entry -> db.write | depth=3 with suspects",
             "incomplete",
             3,
+            1,
         ),
-        "rule": ("rule adult : x if x = 1", "incomplete", 3),
-        "unicode-line-separator-message": ("let x = 1;\u2028", "error", 1),
-        "esc-message": ("let x = 1;\u001b", "error", 1),
+        "rule": ("rule adult : x if x = 1", "incomplete", 3, 1),
+        "unicode-line-separator-message": ("let x = 1;\u2028", "error", 1, None),
+        "esc-message": ("let x = 1;\u001b", "error", 1, None),
     }
+    stdio_responses = parse_stdio(stdio_binary, {name: case[0] for name, case in cases.items()}, env)
     failures: list[str] = []
-    for name, (source, expected_status, minimum_diagnostics) in cases.items():
+    for name, (source, expected_status, minimum_diagnostics, expected_items) in cases.items():
         cli = parse_cli(cli_binary, source, env)
-        stdio = parse_stdio(stdio_binary, source, env)
+        stdio = stdio_responses[name]
         cli_status = cli.pop("process_status")
         if cli_status != 1:
             failures.append(
                 f"{name}: CLI must exit 1 for non-complete analysis, got {cli_status}"
+            )
+        cli_document = cli.pop("cli_document")
+        expected_document = None
+        if expected_items is not None:
+            expected_document = {
+                "unresolved_count": expected_items,
+                "items": [("blocked", len(cli["diagnostics"]))] * expected_items,
+            }
+        if cli_document != expected_document:
+            failures.append(
+                f"{name}: expected CLI document {expected_document!r} "
+                f"(None requires stderr), got {cli_document!r}"
             )
         if cli["analysis_status"] != expected_status:
             failures.append(
@@ -361,6 +397,8 @@ def main() -> int:
                 f"{name}: expected at least {minimum_diagnostics} diagnostics, "
                 f"got {len(cli['diagnostics'])}"
             )
+        if any(diagnostic["source_id"] != 0 for diagnostic in cli["diagnostics"]):
+            failures.append(f"{name}: diagnostics must refer to source ID 0")
         if cli != stdio:
             failures.append(f"{name}: CLI/stdio semantic payload drift: cli={cli!r} stdio={stdio!r}")
 

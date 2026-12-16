@@ -1,11 +1,10 @@
 //! Dependency-first inline View materialization from the Modules topology proof.
 
 use super::super::{
-    document_failure, inline_query_for_decl, materialize_query, BTreeMap, BindResultV1,
-    ClosedFrontendAuthorityV2, DeclaredDocumentV2, DocumentViewTopologyProofV2,
-    FrontendTransactionErrorV2, InlineViewPlanV2, RelationOutputContractV2, SemanticStepCounterV2,
-    SourceQualifiedNodeIdV2, SpanV1, TypedExprV2, TypedExpressionFactsV2, TypedRelationExprV2,
-    TypedRelationV2, ViewMaterializationInputsV2,
+    document_failure, materialize_query, BTreeMap, BindResultV1, ClosedFrontendAuthorityV2,
+    DeclaredDocumentV2, DocumentViewTopologyProofV2, FrontendTransactionErrorV2, InlineViewPlanV2,
+    RelationOutputContractV2, SemanticStepCounterV2, SourceQualifiedNodeIdV2, SpanV1, TypedExprV2,
+    TypedExpressionFactsV2, TypedRelationExprV2, TypedRelationV2, ViewMaterializationInputsV2,
 };
 use quanta_gqlang_v2_modules::CatalogAssetIdV2;
 
@@ -20,30 +19,21 @@ pub(super) fn materialize_inline_view_bodies(
     declared: &DeclaredDocumentV2,
     authority: &ClosedFrontendAuthorityV2,
     extended: &quanta_gqlang_v2_hir::ExtendedSourceRegistryViewV2,
-    inline_views: &InlineViewPlanV2,
+    inline_views: &InlineViewPlanV2<'_>,
     topology: &DocumentViewTopologyProofV2,
     bound: &BindResultV1,
     facts: &TypedExpressionFactsV2,
     steps: &mut SemanticStepCounterV2,
 ) -> Result<InlineViewBodiesV2, FrontendTransactionErrorV2> {
     let checked = declared.checked();
-    let syntax = checked.checked().document();
     let mut expressions = BTreeMap::new();
     let mut nested_relations = BTreeMap::new();
     let mut materialized_inline_views = BTreeMap::new();
     let mut inline_view_outputs = BTreeMap::new();
     for asset in topology.dependency_first_order() {
-        let Some(declaration) = inline_views.declaration_for(asset) else {
+        let Some(query) = inline_views.query_for(asset) else {
             continue;
         };
-        let query = inline_query_for_decl(syntax, declaration).ok_or_else(|| {
-            document_failure(
-                "sema.document_validation_failed",
-                checked.source_id(),
-                SpanV1::point(0),
-                "topology-selected inline View lost its exact HIR query",
-            )
-        })?;
         let available_views = ViewMaterializationInputsV2 {
             source_targets: &inline_views.source_targets,
             outputs: &inline_view_outputs,

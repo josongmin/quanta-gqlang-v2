@@ -99,7 +99,7 @@ def report() -> Dict[str, str]:
         ("typos", ("typos", "--version")),
         ("deny", ("cargo-deny", "--version")),
         ("public_api", ("cargo-public-api", "--version")),
-        ("semgrep", ("semgrep", "--version")),
+        ("semgrep", ("semgrep", "--version", "--disable-version-check")),
     )
     with ThreadPoolExecutor(max_workers=4) as workers:
         observed = dict(zip(

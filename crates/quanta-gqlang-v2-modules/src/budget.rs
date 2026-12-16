@@ -46,6 +46,24 @@ pub(crate) struct ModuleRequestBudgetRefusalV3 {
     pub(crate) observed: usize,
 }
 
+fn budgeted_sum(
+    current: usize,
+    amount: usize,
+    limit: usize,
+    dimension: &'static str,
+) -> Result<usize, ModuleRequestBudgetRefusalV3> {
+    match current.checked_add(amount) {
+        Some(observed) if observed <= limit => Ok(observed),
+        sum => Err(ModuleRequestBudgetRefusalV3 {
+            dimension,
+            limit,
+            // The diagnostic can report at most usize::MAX. Even with a
+            // usize::MAX limit, an unrepresentable sum must fail admission.
+            observed: sum.unwrap_or(usize::MAX),
+        }),
+    }
+}
+
 impl ModuleBudgetSessionV2 {
     /// Read-only gate for the exact charges made by one reference lookup.
     pub(crate) fn preflight_reference_v3(
@@ -75,14 +93,7 @@ impl ModuleBudgetSessionV2 {
                 "steps",
             ),
         ] {
-            let observed = current.saturating_add(amount);
-            if observed > limit {
-                return Err(ModuleRequestBudgetRefusalV3 {
-                    dimension,
-                    limit,
-                    observed,
-                });
-            }
+            budgeted_sum(current, amount, limit, dimension)?;
         }
         Ok(())
     }
@@ -92,28 +103,10 @@ impl ModuleBudgetSessionV2 {
         names: impl Iterator<Item = (&'a str, &'a str)>,
         count: usize,
     ) -> Result<(), ModuleRequestBudgetRefusalV3> {
-        fn within(
-            current: usize,
-            amount: usize,
-            limit: usize,
-            dimension: &'static str,
-        ) -> Result<usize, ModuleRequestBudgetRefusalV3> {
-            let observed = current.saturating_add(amount);
-            if observed > limit {
-                Err(ModuleRequestBudgetRefusalV3 {
-                    dimension,
-                    limit,
-                    observed,
-                })
-            } else {
-                Ok(observed)
-            }
-        }
-
         let mut nodes = self.nodes;
         let mut bytes = self.authority_bytes;
         for (module_id, local_name) in names {
-            nodes = within(nodes, 1, self.budget.profile.module_nodes(), "nodes")?;
+            nodes = budgeted_sum(nodes, 1, self.budget.profile.module_nodes(), "nodes")?;
             for value in [module_id, local_name] {
                 let width = self.budget.profile.authority_string_bytes();
                 if value.len() > width {
@@ -123,7 +116,7 @@ impl ModuleBudgetSessionV2 {
                         observed: value.len(),
                     });
                 }
-                bytes = within(
+                bytes = budgeted_sum(
                     bytes,
                     value.len(),
                     self.budget.profile.authority_bytes(),
@@ -131,7 +124,7 @@ impl ModuleBudgetSessionV2 {
                 )?;
             }
         }
-        let steps = within(
+        let steps = budgeted_sum(
             self.steps,
             count,
             self.budget.profile.module_steps(),
@@ -218,13 +211,9 @@ impl ModuleBudgetSessionV2 {
         limit: usize,
         dimension: &'static str,
     ) -> Result<(), ModuleDiagnosticV2> {
-        let observed = current.saturating_add(amount);
-        if observed > limit {
-            return Err(ModuleDiagnosticV2::resource_exhausted(
-                dimension, limit, observed,
-            ));
-        }
-        *current = observed;
+        *current = budgeted_sum(*current, amount, limit, dimension).map_err(|error| {
+            ModuleDiagnosticV2::resource_exhausted(error.dimension, error.limit, error.observed)
+        })?;
         Ok(())
     }
 }
@@ -259,5 +248,36 @@ mod tests {
         assert_eq!(exhaustion.limit(), 3);
         assert_eq!(exhaustion.observed(), 4);
         assert_eq!(session.steps, 1);
+    }
+
+    #[test]
+    fn raw_charges_and_request_preflights_refuse_unrepresentable_sums() {
+        let profile = AuthorityBudgetProfileV2::try_new(1, 1, usize::MAX, usize::MAX, 1).unwrap();
+        let mut session = ModuleBudgetV2::from_profile(profile).begin_session_v2();
+        session.charge_steps(usize::MAX - 1).unwrap();
+        session.charge_bytes(usize::MAX - 1).unwrap();
+        session.preflight_reference_v3("x", 1).unwrap();
+        session.charge_bytes(1).unwrap();
+        let error = session.charge_bytes(1).unwrap_err();
+        let exhaustion = error.resource_exhaustion().unwrap();
+        assert_eq!(exhaustion.dimension(), "authority_bytes");
+        assert_eq!(exhaustion.limit(), usize::MAX);
+        assert_eq!(session.authority_bytes, usize::MAX);
+        assert_eq!(
+            session
+                .preflight_reference_v3("x", 1)
+                .unwrap_err()
+                .dimension,
+            "authority_bytes"
+        );
+        let error = session
+            .preflight_predeclaration_v3(std::iter::empty(), 2)
+            .unwrap_err();
+        assert_eq!(error.dimension, "steps");
+        assert_eq!(session.steps, usize::MAX - 1);
+        assert_eq!(
+            session.preflight_reference_v3("", 2).unwrap_err().dimension,
+            "steps"
+        );
     }
 }

@@ -21,30 +21,51 @@ fn run(input: &[u8]) -> Output {
         .expect("bounded diagnostics stdio")
 }
 
-#[test]
-fn protocol_failures_use_stdout_and_make_the_process_fail() {
-    let output = run(b"{not json}\n");
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stderr.is_empty());
-    let response: serde_json::Value =
-        serde_json::from_slice(output.stdout.strip_suffix(b"\n").expect("newline"))
-            .expect("response json");
-    assert_eq!(response["id"], serde_json::Value::Null);
-    assert_eq!(response["ok"], false);
-    assert_eq!(response["error"]["code"], "invalid_request");
+fn frames(stdout: &[u8]) -> Vec<serde_json::Value> {
+    stdout
+        .strip_suffix(b"\n")
+        .expect("NDJSON must end with LF")
+        .split(|byte| *byte == b'\n')
+        .map(|line| serde_json::from_slice(line).expect("one JSON response per physical line"))
+        .collect()
 }
 
 #[test]
-fn semantic_diagnostics_are_a_successful_protocol_response() {
+fn protocol_failures_use_stdout_and_make_the_process_fail() {
+    let output = run(br#"{not json}
+{"id":4,"method":"v3_diagnostics","source_id":1,"source":"show capabilities"}
+"#);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let responses = frames(&output.stdout);
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[0]["id"], serde_json::Value::Null);
+    assert_eq!(responses[0]["ok"], false);
+    assert_eq!(responses[0]["error"]["code"], "invalid_request");
+    assert_eq!(responses[1]["id"], 4);
+    assert_eq!(responses[1]["ok"], true);
+    assert_eq!(responses[1]["analysis_status"], "incomplete");
+}
+
+#[test]
+fn method_rejection_and_semantic_diagnostics_keep_transport_successful() {
     let output = run(
-        br#"{"id":3,"method":"v3_diagnostics","source_id":1,"source":"totally not a qglang root"}
+        br#"{"id":"unsupported","method":"shutdown","source_id":1,"source":""}
+{"id":3,"method":"v3_diagnostics","source_id":1,"source":"totally not a qglang root"}
 "#,
     );
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
-    let response: serde_json::Value =
-        serde_json::from_slice(output.stdout.strip_suffix(b"\n").expect("newline"))
-            .expect("response json");
+    let responses = frames(&output.stdout);
+    assert_eq!(responses.len(), 2);
+    assert_eq!(
+        responses[0],
+        serde_json::json!({
+            "id": "unsupported", "ok": false,
+            "error": {"code": "method_not_allowed", "message": "method `shutdown` is not allowed"},
+        })
+    );
+    let response = &responses[1];
     assert_eq!(response["id"], 3);
     assert_eq!(response["ok"], true);
     assert_eq!(response["analysis_status"], "error");

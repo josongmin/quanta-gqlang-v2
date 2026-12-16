@@ -15,9 +15,11 @@ just fuzz-smoke
 
 For a solo macOS checkout, run this once per week from the repository root
 with a local scheduler such as launchd. The recipe requires `cargo-fuzz 0.13.1`
-and `nightly-2026-09-23`, runs offline for 60 seconds, and sets a five-second
-per-input timeout. Its growing corpus, crash artifacts, and bounded log stay
-under `target/fuzz-smoke/`; it copies only tracked seeds from `fuzz/corpus/`.
+and `nightly-2026-09-23`. It builds the native fuzz binary offline under a
+600-second watchdog, then launches that binary for a 60-second campaign with a
+five-second per-input timeout. Compilation has a separate log and deadline.
+The corpus, crash artifacts, `build.log`, and `last.log` stay under
+`target/fuzz-smoke/`. The recipe copies only tracked seeds from `fuzz/corpus/`.
 Keep the scheduler's working directory at this checkout and retain the exit
 status. Missing tools, seeds, or dependencies fail the run. Fuzzing is absent
 from `just ci` because its coverage-guided result is nondeterministic.

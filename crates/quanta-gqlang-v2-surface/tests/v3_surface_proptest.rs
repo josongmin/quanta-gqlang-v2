@@ -4,6 +4,8 @@
 )]
 
 use proptest::prelude::*;
+#[path = "v3_surface_proptest/independent_model.rs"]
+mod independent_model;
 mod support;
 use quanta_gqlang_v2_hir::{
     check_document_v2, check_tree, HirBuilderV1, HirDocumentV1, HirRootRefV1, SourceIdV2,
@@ -385,49 +387,16 @@ proptest! {
         let _result = lex(&s);
     }
 
-    /// `parse_program` never panics — every input is Ok or a typed diagnostic.
-    #[test]
-    fn parse_program_never_panics(s in arb_program_source()) {
-        let builder = HirBuilderV1::new();
-        let _result = parse_program(&s, &builder);
-    }
-
-    #[test]
-    fn parse_program_never_panics_any(s in arb_any_string()) {
-        let builder = HirBuilderV1::new();
-        let _result = parse_program(&s, &builder);
-    }
-
     #[test]
     fn parse_program_never_panics_deep(s in arb_deep_nesting()) {
         let builder = HirBuilderV1::new();
         let _result = parse_program(&s, &builder);
     }
 
-    /// `parse_document` never panics.
-    #[test]
-    fn parse_document_never_panics(s in arb_document_source()) {
-        let builder = HirBuilderV1::new();
-        let _result = parse_document(&s, &builder);
-    }
-
     #[test]
     fn parse_document_never_panics_any(s in arb_any_string()) {
         let builder = HirBuilderV1::new();
         let _result = parse_document(&s, &builder);
-    }
-
-    /// The bare-expression entry points never panic either.
-    #[test]
-    fn parse_expr_never_panics(s in arb_program_source()) {
-        let builder = HirBuilderV1::new();
-        let _result = parse_expr(&s, &builder);
-    }
-
-    #[test]
-    fn parse_predicate_never_panics(s in arb_program_source()) {
-        let builder = HirBuilderV1::new();
-        let _result = parse_predicate(&s, &builder);
     }
 
     #[test]
@@ -441,6 +410,13 @@ proptest! {
         let builder = HirBuilderV1::new();
         let _result = parse_predicate(&s, &builder);
     }
+}
+
+#[test]
+fn valid_controls_keep_expression_predicate_and_lex_acceptance_nonvacuous() {
+    assert!(parse_expr("a + 1", &HirBuilderV1::new()).is_ok());
+    assert!(parse_predicate("a > 1", &HirBuilderV1::new()).is_ok());
+    assert!(lex("let x = 1").is_ok());
 }
 
 // ---- 4. STRUCTURED RESULT INVARIANTS --------------------------------------
@@ -471,7 +447,7 @@ proptest! {
                 let document = HirDocumentV1 {
                     source_id: SourceIdV2::from_raw(0),
                     source_len: parsed.source_len,
-                    items: parsed.items.iter().map(SurfaceItemV1::to_program_item).collect(),
+                    items: parsed.items.into_iter().map(SurfaceItemV1::into_program_item).collect(),
                 };
                 let checked = check_document_v2(&document);
                 prop_assert!(checked.is_ok(), "accepted document has invalid HIR: {s:?}: {checked:?}");
@@ -482,14 +458,6 @@ proptest! {
 
     #[test]
     fn arbitrary_expression_and_predicate_diagnostics_are_source_bounded(s in arb_program_source()) {
-        // Fixed positive controls: if any entry point regressed to rejecting
-        // unconditionally, the Ok branches below would go permanently unexercised.
-        prop_assert!(parse_expr("a + 1", &HirBuilderV1::new()).is_ok(), "parse_expr must accept");
-        prop_assert!(
-            parse_predicate("a > 1", &HirBuilderV1::new()).is_ok(),
-            "parse_predicate must accept"
-        );
-        prop_assert!(lex("let x = 1").is_ok(), "lex must accept");
         // Every branch asserts: an accepted result must carry integrity-checked
         // HIR, and a rejected one must carry a source-bounded diagnostic. No
         // entry point can pass this case by producing `Ok` silently.
@@ -567,7 +535,7 @@ proptest! {
                 return Ok(());
             }
         };
-        let item = parsed.item.to_program_item();
+        let item = parsed.item.into_program_item();
         let canon = format_item(&item);
         prop_assert_eq!(
             try_format_item(&item),
@@ -582,13 +550,13 @@ proptest! {
             "canonical text must re-parse Ok; canon={canon:?} err={:?}",
             reparsed.err()
         );
-        let reparsed = reparsed.expect("checked Ok above");
+        let reparsed = reparsed.expect("checked Ok above").item.into_program_item();
         prop_assert_eq!(
-            support::structural_witness(&parsed.item.to_program_item()),
-            support::structural_witness(&reparsed.item.to_program_item()),
+            support::structural_witness(&item),
+            support::structural_witness(&reparsed),
             "visitor-derived structure changed"
         );
-        let canon2 = format_item(&reparsed.item.to_program_item());
+        let canon2 = format_item(&reparsed);
         prop_assert_eq!(&canon, &canon2, "format must be a fixed point (round-trip stable)");
     }
 
@@ -603,7 +571,7 @@ proptest! {
                 return Ok(());
             }
         };
-        let items: Vec<_> = parsed.items.iter().map(SurfaceItemV1::to_program_item).collect();
+        let items: Vec<_> = parsed.items.into_iter().map(SurfaceItemV1::into_program_item).collect();
         let canon = format_document(&items);
 
         let reparsed = parse_document(&canon, &HirBuilderV1::new());
@@ -614,7 +582,7 @@ proptest! {
         );
         let reparsed = reparsed.expect("checked Ok above");
         let items2: Vec<_> =
-            reparsed.items.iter().map(SurfaceItemV1::to_program_item).collect();
+            reparsed.items.into_iter().map(SurfaceItemV1::into_program_item).collect();
         let witnesses = items.iter().map(support::structural_witness).collect::<Vec<_>>();
         let witnesses2 = items2.iter().map(support::structural_witness).collect::<Vec<_>>();
         prop_assert_eq!(witnesses, witnesses2, "document structure changed");

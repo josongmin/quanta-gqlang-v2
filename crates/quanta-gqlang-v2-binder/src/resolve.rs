@@ -77,11 +77,20 @@ pub struct ResolutionV1 {
     pub target: ResolvedTargetV1,
 }
 
+impl ResolutionV1 {
+    fn use_key(&self) -> (HirNodeIdV1, usize, usize, &str) {
+        (self.reference, self.span.start, self.span.end, &self.name)
+    }
+}
+
 /// The result of resolving one HIR unit: every resolved reference plus every
 /// diagnostic, with diagnostics in deterministic source order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BindResultV1 {
     resolutions: Vec<ResolutionV1>,
+    /// Raw finish retains its duplicate-check index for exact-use lookups.
+    /// The checked request route uses its already-admitted resolutions.
+    resolution_use_order: Vec<usize>,
     diagnostics: Vec<BindDiagnosticV1>,
     /// Ordered alias frame produced by every relation node. Consumers use this
     /// side table instead of reconstructing stage visibility from raw HIR.
@@ -240,9 +249,24 @@ impl BindResultV1 {
         if !self.is_ok() {
             return None;
         }
-        let mut matches = self.resolutions.iter().filter(|resolution| {
-            resolution.reference == reference && resolution.span == span && resolution.name == name
-        });
+        let key = (reference, span.start, span.end, name);
+        if !self.resolution_use_order.is_empty() {
+            let position = self
+                .resolution_use_order
+                .binary_search_by_key(&Some(key), |&index| {
+                    self.resolutions.get(index).map(ResolutionV1::use_key)
+                })
+                .ok()?;
+            return self
+                .resolution_use_order
+                .get(position)
+                .and_then(|&index| self.resolutions.get(index))
+                .map(|resolution| &resolution.target);
+        }
+        let mut matches = self
+            .resolutions
+            .iter()
+            .filter(|resolution| resolution.use_key() == key);
         let first = matches.next()?;
         matches.next().is_none().then_some(&first.target)
     }
@@ -372,7 +396,7 @@ pub struct Binder<G: ModuleGraphViewV1> {
     /// Current/self and later Composition LET names while resolving one
     /// producer. An unbound relation source matching this set is a forbidden
     /// forward/self reference, never a host fallback candidate.
-    forbidden_composition_sources: BTreeMap<String, SpanV1>,
+    forbidden_composition_sources: BTreeMap<String, usize>,
     request_declaration_attempted: bool,
     request_declaration_complete: bool,
     request_declaration_storage: Option<FrontendRetainedStoragePermitV3>,
@@ -499,29 +523,15 @@ impl<G: ModuleGraphViewV1> Binder<G> {
     /// Finish and take the accumulated result.
     #[must_use]
     pub fn finish(mut self) -> BindResultV1 {
-        let mut ordered = self.result.resolutions.iter().collect::<Vec<_>>();
-        ordered.sort_unstable_by(|left, right| {
-            (
-                left.reference,
-                left.span.start,
-                left.span.end,
-                left.name.as_str(),
-            )
-                .cmp(&(
-                    right.reference,
-                    right.span.start,
-                    right.span.end,
-                    right.name.as_str(),
-                ))
+        let resolutions = &self.result.resolutions;
+        let mut ordered: Vec<_> = (0..resolutions.len()).collect();
+        ordered.sort_unstable_by_key(|&index| resolutions.get(index).map(ResolutionV1::use_key));
+        let ordered_uses = ordered.windows(2).filter_map(|pair| match pair {
+            [previous, next] => Some((resolutions.get(*previous)?, resolutions.get(*next)?)),
+            _ => None,
         });
-        for pair in ordered.windows(2) {
-            let [previous, resolution] = pair else {
-                continue;
-            };
-            if previous.reference == resolution.reference
-                && previous.span == resolution.span
-                && previous.name == resolution.name
-            {
+        for (previous, resolution) in ordered_uses {
+            if previous.use_key() == resolution.use_key() {
                 self.result
                     .diagnostics
                     .push(BindDiagnosticV1::DuplicateReferenceUse {
@@ -530,7 +540,9 @@ impl<G: ModuleGraphViewV1> Binder<G> {
                     });
             }
         }
-        drop(ordered);
+        if self.result.is_ok() {
+            self.result.resolution_use_order = ordered;
+        }
         // The comparison includes the rendered tie-break fields. Equal keys
         // have the same observable diagnostic, so a stable merge buffer is
         // unnecessary for deterministic output order.
@@ -628,16 +640,20 @@ impl<G: ModuleGraphViewV1> Binder<G> {
         // a silent scope leak. At the top level there is no enclosing frame, so
         // the barrier is inert.
         self.scope.push(CaptureV1::NonCapturing);
+        // A pending name leaves the set after its last authored producer.
+        // Keeping the last ordinal preserves the forbidden suffix even for
+        // duplicate names in untrusted HIR.
         for (ordinal, binding) in composition.bindings.iter().enumerate() {
-            self.forbidden_composition_sources = composition
-                .bindings
-                .iter()
-                .skip(ordinal)
-                .map(|candidate| (candidate.name.clone(), candidate.name_span))
-                .collect();
+            self.forbidden_composition_sources
+                .insert(binding.name.clone(), ordinal);
+        }
+        for (ordinal, binding) in composition.bindings.iter().enumerate() {
             // Resolve the producer in the scope established BEFORE this LET name
             // is visible (sequential LET semantics; no self-reference).
             self.resolve_composition_producer(&binding.producer);
+            if self.forbidden_composition_sources.get(&binding.name) == Some(&ordinal) {
+                self.forbidden_composition_sources.remove(&binding.name);
+            }
             let introduced = BindingV1::new_indexed(
                 binding.name.clone(),
                 BinderKindV1::CompositionLet,
@@ -651,7 +667,6 @@ impl<G: ModuleGraphViewV1> Binder<G> {
                 .insert((composition.id, ordinal), introduced.clone());
             self.introduce(introduced);
         }
-        self.forbidden_composition_sources.clear();
         self.resolve_composition_body(&composition.body);
         // WITH must consume a defined LET. Resolve it against the composition
         // frame; an unresolved WITH is fail-closed.

@@ -1,6 +1,5 @@
 #![expect(
     clippy::expect_used,
-    clippy::panic,
     reason = "integration tests assert with expect/unwrap/indexing/panic and match exhaustively; allowed for test targets only"
 )]
 
@@ -8,20 +7,12 @@
 //! the binary emits, and the `CLI_COMMAND_TOKENS_V1` const cannot drift apart.
 //! Structural guard for the `explain`-omission the audit caught.
 
+#[path = "../../../tools/test_support/documented_tokens.rs"]
+mod documented_tokens;
 mod support;
-
-use std::fs;
-use std::path::PathBuf;
 
 use quanta_gqlang_v2_cli::CLI_COMMAND_TOKENS_V1;
 use support::{cli_stderr_v1, cli_stdout_v1, run_cli_argv_v1};
-
-fn language_readme_v1() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("docs/language/README.md");
-    fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
-}
 
 /// Extract the `<a|b|...>` command alternation from the emitted `cli.usage=`
 /// line. Parsing the alternation (not substring search) is what rejects a
@@ -50,7 +41,7 @@ fn usage_alternation_v1(usage: &str) -> Vec<&str> {
 
 #[test]
 fn every_command_token_is_in_usage_and_documented_v1() {
-    let readme = language_readme_v1();
+    let readme = include_str!("../../../docs/language/README.md");
     // No-args invocation fails closed with the usage string on stderr; that
     // string is the binary's own command list, so it ties the const to the
     // shipped binary.
@@ -63,34 +54,11 @@ fn every_command_token_is_in_usage_and_documented_v1() {
     assert!(cli_stdout_v1(&output).is_empty());
     let usage = cli_stderr_v1(&output);
 
-    // CLI-01: exact set comparison between the parsed binary alternation and
-    // the advertised token set. Cardinality + membership + uniqueness reject
-    // omissions, duplicates, and extras. `contains("fmt")` alone would accept
-    // `v3-fmt` as proof for a missing bare `fmt`; the alternation parse does
-    // not.
-    let alternation = usage_alternation_v1(&usage);
+    assert_eq!(usage_alternation_v1(&usage), CLI_COMMAND_TOKENS_V1);
     assert_eq!(
-        alternation.len(),
-        CLI_COMMAND_TOKENS_V1.len(),
-        "usage alternation cardinality drift:\n{usage}"
+        documented_tokens::documented_tokens(readme, "supported-cli-commands"),
+        CLI_COMMAND_TOKENS_V1
     );
-    let mut seen = std::collections::HashSet::new();
-    for token in &alternation {
-        assert!(seen.insert(*token), "duplicate usage token `{token}`");
-    }
-    for token in CLI_COMMAND_TOKENS_V1 {
-        assert!(
-            alternation.contains(&token),
-            "const command `{token}` is missing from the binary usage alternation:\n{usage}"
-        );
-        // README coverage matches code-delimited command entries, not
-        // arbitrary substring presence.
-        let code_entry = format!("`{token}`");
-        assert!(
-            readme.contains(&code_entry),
-            "language README does not list the CLI command as {code_entry}"
-        );
-    }
 }
 
 #[test]

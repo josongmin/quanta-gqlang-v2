@@ -74,17 +74,23 @@ fn semantic_steps_fail_at_exact_bound_with_source_location() -> Result<(), Strin
     let source_id = SourceIdV2::from_raw(7);
     let span = SpanV1::new(1, 2);
     assert!(steps.charge(source_id, span).is_ok());
-    assert!(steps.charge(source_id, span).is_ok());
-    let error = steps
-        .charge(source_id, span)
-        .err()
-        .ok_or("third semantic node must exceed two-step bound")?;
-    let diagnostic = error
-        .diagnostics()
-        .first()
-        .ok_or("resource failure must have one diagnostic")?;
-    assert_eq!(diagnostic.code(), "frontend.resource_limit_exceeded");
-    assert_eq!(diagnostic.primary(), location(source_id, span));
+    let near_counter_limit = SemanticStepCounterV2 {
+        limit: u32::MAX,
+        used: u32::MAX - 1,
+    };
+    for mut counter in [steps, near_counter_limit] {
+        assert!(counter.charge(source_id, span).is_ok());
+        let error = counter
+            .charge(source_id, span)
+            .err()
+            .ok_or("the first charge past the limit must reject")?;
+        let diagnostic = error
+            .diagnostics()
+            .first()
+            .ok_or("resource failure must have one diagnostic")?;
+        assert_eq!(diagnostic.code(), "frontend.resource_limit_exceeded");
+        assert_eq!(diagnostic.primary(), location(source_id, span));
+    }
     Ok(())
 }
 

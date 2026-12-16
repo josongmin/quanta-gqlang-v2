@@ -1,23 +1,24 @@
 //! Inline View source-use collection and topology inputs.
 
 use super::{
-    document_failure, location, module_failure, CatalogAssetIdV2, CatalogAssetRefInputV2,
-    ClosedFrontendAuthorityV2, DocumentCatalogDependencyInputV2, DocumentCatalogReferenceInputV2,
-    DocumentCatalogReferenceOriginV2, DocumentCatalogValidatorV2, ExtendedSourceRegistryViewV2,
-    ExternalCatalogPayloadV2, FrontendTransactionErrorV2, HirDocumentV1, HirNodeIdV1, HirVisitorV1,
-    NamespaceKindV2, PredeclaredDocumentAssetV2, ProgramItemHirV1, RelationTypeV1,
-    ResolvedCatalogReferenceV2, SemanticStepCounterV2, SourceCatalogAssetsV3, SourceIdV2,
-    SourceQualifiedNodeIdV2, SpanV1,
+    document_failure, location, module_failure, BindResultV1, CatalogAssetIdV2,
+    CatalogAssetRefInputV2, ClosedFrontendAuthorityV2, DocumentCatalogDependencyInputV2,
+    DocumentCatalogReferenceInputV2, DocumentCatalogReferenceOriginV2, DocumentCatalogValidatorV2,
+    ExtendedSourceRegistryViewV2, ExternalCatalogPayloadV2, FrontendTransactionErrorV2,
+    HirDocumentV1, HirNodeIdV1, HirVisitorV1, NamespaceKindV2, PredeclaredDocumentAssetV2,
+    ProgramItemHirV1, RelationTypeV1, ResolvedCatalogReferenceV2, SemanticStepCounterV2,
+    SourceCatalogAssetsV3, SourceIdV2, SourceQualifiedNodeIdV2, SpanV1,
 };
+
+use quanta_gqlang_v2_hir::{CatalogPayloadV1, QueryHirV1, ViewBodyV1};
 
 /// Pre-topology facts for every inline document View. Modules remains the
 /// topology authority; this plan only retains the exact source use and the
 /// HIR body that must be materialized after its opaque proof is issued.
-pub(super) struct InlineViewPlanV2 {
-    /// Local inline View asset -> catalog declaration HIR identity.
-    pub(super) declarations: Vec<(CatalogAssetIdV2, HirNodeIdV1)>,
-    /// Local inline View asset -> root relation identity of its query body.
-    pub(super) relation_roots: Vec<(CatalogAssetIdV2, SourceQualifiedNodeIdV2)>,
+pub(super) struct InlineViewPlanV2<'hir> {
+    source_id: SourceIdV2,
+    /// Exact inline body from the checked HIR and Modules predeclaration.
+    declarations: Vec<(CatalogAssetIdV2, &'hir QueryHirV1)>,
     /// Exact relation-source HIR node -> modules-owned local View asset.
     pub(super) source_targets: Vec<(HirNodeIdV1, ViewSourceTargetV2)>,
     /// Every direct source use retained by its owning inline View declaration.
@@ -26,22 +27,22 @@ pub(super) struct InlineViewPlanV2 {
     pub(super) dependency_edges: Vec<DocumentCatalogDependencyInputV2>,
 }
 
-impl InlineViewPlanV2 {
-    pub(super) fn declaration_for(&self, asset: &CatalogAssetIdV2) -> Option<HirNodeIdV1> {
+impl<'hir> InlineViewPlanV2<'hir> {
+    pub(super) fn query_for(&self, asset: &CatalogAssetIdV2) -> Option<&'hir QueryHirV1> {
         self.declarations
             .binary_search_by(|(candidate, _)| candidate.cmp(asset))
             .ok()
-            .and_then(|index| self.declarations.get(index).map(|(_, node)| *node))
+            .and_then(|index| self.declarations.get(index).map(|(_, query)| *query))
     }
 
     pub(super) fn relation_root_for(
         &self,
         asset: &CatalogAssetIdV2,
     ) -> Option<SourceQualifiedNodeIdV2> {
-        self.relation_roots
-            .binary_search_by(|(candidate, _)| candidate.cmp(asset))
-            .ok()
-            .and_then(|index| self.relation_roots.get(index).map(|(_, root)| *root))
+        self.query_for(asset).map(|query| SourceQualifiedNodeIdV2 {
+            source_id: self.source_id,
+            node_id: query.body.id,
+        })
     }
 
     pub(super) fn source_target_for(&self, node: HirNodeIdV1) -> Option<&ViewSourceTargetV2> {
@@ -110,52 +111,21 @@ fn asset_ref_from_view_reference(
     }
 }
 
-pub(super) fn inline_query_for_decl(
-    syntax: &HirDocumentV1,
-    declaration: HirNodeIdV1,
-) -> Option<&quanta_gqlang_v2_hir::QueryHirV1> {
-    syntax.items.iter().find_map(|item| {
-        let ProgramItemHirV1::CatalogDecl(decl) = item else {
-            return None;
-        };
-        if decl.id != declaration {
-            return None;
-        }
-        match &decl.payload {
-            quanta_gqlang_v2_hir::CatalogPayloadV1::View(
-                quanta_gqlang_v2_hir::ViewBodyV1::Inline(query),
-            ) => Some(query.as_ref()),
-            quanta_gqlang_v2_hir::CatalogPayloadV1::View(
-                quanta_gqlang_v2_hir::ViewBodyV1::QueryRef(_),
-            )
-            | quanta_gqlang_v2_hir::CatalogPayloadV1::Model { .. }
-            | quanta_gqlang_v2_hir::CatalogPayloadV1::Pack { .. }
-            | quanta_gqlang_v2_hir::CatalogPayloadV1::Profile { .. }
-            | quanta_gqlang_v2_hir::CatalogPayloadV1::Gate { .. }
-            | quanta_gqlang_v2_hir::CatalogPayloadV1::RuleBinding { .. } => None,
-        }
-    })
-}
-
 type ViewSourceUseV2 = (Option<HirNodeIdV1>, HirNodeIdV1, String, SpanV1);
 
-fn collect_view_declarations_and_uses(
-    syntax: &HirDocumentV1,
+fn collect_view_declarations_and_uses<'hir>(
+    syntax: &'hir HirDocumentV1,
     source_id: SourceIdV2,
     catalog_items: &SourceCatalogAssetsV3,
-    plan: &mut InlineViewPlanV2,
+    plan: &mut InlineViewPlanV2<'hir>,
 ) -> Result<Vec<ViewSourceUseV2>, FrontendTransactionErrorV2> {
     let mut uses = Vec::new();
     for item in &syntax.items {
         match item {
-            ProgramItemHirV1::CatalogDecl(decl)
-                if matches!(
-                    decl.payload,
-                    quanta_gqlang_v2_hir::CatalogPayloadV1::View(
-                        quanta_gqlang_v2_hir::ViewBodyV1::Inline(_)
-                    )
-                ) =>
-            {
+            ProgramItemHirV1::CatalogDecl(decl) => {
+                let CatalogPayloadV1::View(ViewBodyV1::Inline(query)) = &decl.payload else {
+                    continue;
+                };
                 let asset = catalog_items.get(&decl.id).ok_or_else(|| {
                     document_failure(
                         "sema.document_validation_failed",
@@ -164,29 +134,13 @@ fn collect_view_declarations_and_uses(
                         "inline View declaration lacks modules predeclaration",
                     )
                 })?;
-                let query = inline_query_for_decl(syntax, decl.id).ok_or_else(|| {
-                    document_failure(
-                        "sema.document_validation_failed",
-                        source_id,
-                        decl.span,
-                        "inline View declaration lost its exact query body",
-                    )
-                })?;
-                plan.declarations.push((asset.id().clone(), decl.id));
-                plan.relation_roots.push((
-                    asset.id().clone(),
-                    SourceQualifiedNodeIdV2 {
-                        source_id,
-                        node_id: query.body.id,
-                    },
-                ));
+                plan.declarations.push((asset.id().clone(), query));
                 let mut collector = ViewSourceUseCollectorV2 {
                     source_decl: Some(decl.id),
                     uses: &mut uses,
                 };
                 collector.visit_query(query);
             }
-            ProgramItemHirV1::CatalogDecl(_) => {}
             ProgramItemHirV1::Query(_)
             | ProgramItemHirV1::Decl(_)
             | ProgramItemHirV1::Rule(_)
@@ -207,22 +161,23 @@ fn collect_view_declarations_and_uses(
     Ok(uses)
 }
 
-pub(super) fn collect_inline_view_plan(
-    syntax: &HirDocumentV1,
+pub(super) fn collect_inline_view_plan<'hir>(
+    syntax: &'hir HirDocumentV1,
     source_id: SourceIdV2,
+    bound: &BindResultV1,
     authority: &ClosedFrontendAuthorityV2,
     extended: &ExtendedSourceRegistryViewV2,
     catalog_items: &SourceCatalogAssetsV3,
     validator: &mut DocumentCatalogValidatorV2<'_>,
     steps: &mut SemanticStepCounterV2,
-) -> Result<InlineViewPlanV2, FrontendTransactionErrorV2> {
+) -> Result<InlineViewPlanV2<'hir>, FrontendTransactionErrorV2> {
     let inline_slots = syntax.items.iter().filter(|item| matches!(
         item,
-        ProgramItemHirV1::CatalogDecl(decl) if matches!(decl.payload, quanta_gqlang_v2_hir::CatalogPayloadV1::View(quanta_gqlang_v2_hir::ViewBodyV1::Inline(_)))
+        ProgramItemHirV1::CatalogDecl(decl) if matches!(decl.payload, CatalogPayloadV1::View(ViewBodyV1::Inline(_)))
     )).count();
     let mut plan = InlineViewPlanV2 {
+        source_id,
         declarations: Vec::with_capacity(inline_slots),
-        relation_roots: Vec::with_capacity(inline_slots),
         source_targets: Vec::new(),
         direct_references: Vec::with_capacity(inline_slots),
         dependency_edges: Vec::new(),
@@ -230,10 +185,8 @@ pub(super) fn collect_inline_view_plan(
     let uses = collect_view_declarations_and_uses(syntax, source_id, catalog_items, &mut plan)?;
     plan.declarations
         .sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    plan.relation_roots
-        .sort_unstable_by(|left, right| left.0.cmp(&right.0));
     if plan
-        .relation_roots
+        .declarations
         .windows(2)
         .any(|pair| matches!(pair, [first, second] if first.0 == second.0))
     {
@@ -247,6 +200,11 @@ pub(super) fn collect_inline_view_plan(
     }
     for (source_decl, node, name, span) in uses {
         steps.charge(source_id, span)?;
+        // Only Binder-unresolved FROM uses enter the catalog namespace. A
+        // resolved LET owns this exact use even if a catalog name also exists.
+        if bound.target_of_use(node, span, &name).is_some() {
+            continue;
+        }
         let checked = extended
             .combined()
             .try_check_location(location(source_id, span))
@@ -270,9 +228,7 @@ pub(super) fn collect_inline_view_plan(
             continue;
         };
         let source_target = match target.origin() {
-            DocumentCatalogReferenceOriginV2::Local
-                if plan.declaration_for(target.id()).is_some() =>
-            {
+            DocumentCatalogReferenceOriginV2::Local if plan.query_for(target.id()).is_some() => {
                 ViewSourceTargetV2::Inline(target.id().clone())
             }
             DocumentCatalogReferenceOriginV2::External => {

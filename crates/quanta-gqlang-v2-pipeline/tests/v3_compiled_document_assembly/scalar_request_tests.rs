@@ -217,18 +217,9 @@ fn scalar_request_execution_matches_independent_v2_document_and_source_bytes() {
             .expect("one bare Query compiles through all request owners");
     let ordinary = compile_source_document_v3(DOC_SOURCE, source, &authority)
         .expect("independent ordinary V2 semantic and execution route");
-    assert_eq!(
-        admitted.source_digest_v3().to_hex(),
-        "08a0e064657b169fe72e81a96f3a75ba1ed43cf8d15be162a90265f9879ee701"
-    );
-    assert_eq!(
-        admitted.contract_digest_v3().to_hex(),
-        "d37d2ce066033a5b19fde37cae5cad3fa1a7bff55fdcf5add092b2a0f5bff98f"
-    );
-    assert_eq!(
-        admitted.qualification_digest_v3().to_hex(),
-        "f89812e2c1eb69010120219859924287072602c3b10b5b390aa16de00b8aeada"
-    );
+    // The shared TSV and execution-contract oracle own exact wire bytes. This
+    // owner test only proves that the request route agrees with the ordinary
+    // route without creating a second digest authority.
     assert_eq!(
         admitted.source_digest_v3(),
         ordinary.execution().source_digest()
@@ -312,7 +303,8 @@ fn parsed_onelet_composition_retains_one_request_root_and_refuses_foreign_or_sho
 
     let source = "let rows = from records r | project r.id as id \
                   from rows x | project x.id as id with rows";
-    let authority = authority_with_records();
+    let authority =
+        authority_with_records_and_view(ValueTypeV1::int(), "app::records", None, Some("rows"));
     let live = Arc::new(AtomicU64::new(0));
     let sink = TracedScalarSinkV3::new(&live);
     let root = FrontendRequestMaterializationRootV3::from_issued_sink_v3(DOC_SOURCE, source, &sink);
@@ -339,6 +331,25 @@ fn parsed_onelet_composition_retains_one_request_root_and_refuses_foreign_or_sho
     let compile_peak = sink.peak.load(Ordering::Acquire);
     let ordinary = compile_source_document_v3(DOC_SOURCE, source, &authority)
         .expect("independent canonical execution DTO oracle");
+    let ordinary_composition = ordinary
+        .execution()
+        .items()
+        .first()
+        .and_then(|item| item.composition())
+        .expect("ordinary Composition DTO");
+    let scan_source = ordinary_composition
+        .body_relation()
+        .and_then(|body| body.root().children().first())
+        .and_then(|scan| scan.source())
+        .expect("body scan source");
+    assert_eq!(
+        scan_source.authority(),
+        ExecutionRelationAuthorityV3::CompositionBinding
+    );
+    assert_eq!(
+        scan_source.composition_binding(),
+        Some(ordinary_composition.with_binding())
+    );
     let shared = admitted
         .into_shared_with_request_owner_v3(&root, source)
         .expect("share the genuine retained onelet owner");

@@ -26,8 +26,8 @@ use std::collections::BTreeSet;
 use quanta_gqlang_v2_algebra::{lower_relation_item, AlgebraFamilyV2};
 use quanta_gqlang_v2_logic::RelationShapeV1;
 use quanta_gqlang_v2_modules::{
-    CurrentModuleSelectionInputV2, ModuleAuthorityBuilderV2, ModuleIdV2, ModuleNodeInputV2,
-    VersionV2,
+    CurrentModuleSelectionInputV2, ExternalCatalogAssetInputV2, ExternalCatalogPayloadInputV2,
+    ModuleAuthorityBuilderV2, ModuleIdV2, ModuleNodeInputV2, VersionV2,
 };
 use quanta_gqlang_v2_pipeline::{
     compile_resolved_document_v2, compile_source_document_v3, format_source_document_v2,
@@ -134,6 +134,15 @@ fn authority_with_records_binding_v3(
     host_id: &str,
     identity: Option<[u8; 32]>,
 ) -> ClosedFrontendAuthorityV2 {
+    authority_with_records_and_view(id_type, host_id, identity, None)
+}
+
+fn authority_with_records_and_view(
+    id_type: ValueTypeV1,
+    host_id: &str,
+    identity: Option<[u8; 32]>,
+    view_name: Option<&str>,
+) -> ClosedFrontendAuthorityV2 {
     let host = SourceRegistryViewV2::try_new(vec![SourceRegistrationV2 {
         source_id: HOST_SOURCE,
         source_len: 64,
@@ -145,26 +154,15 @@ fn authority_with_records_binding_v3(
             span: SpanV1::new(0, 1),
         })
         .expect("checked host location");
+    let row = RecordTypeV1::try_new(vec![RecordFieldTypeV1::try_new(
+        "id",
+        id_type,
+        location.clone(),
+    )
+    .expect("id field")])
+    .expect("records row");
     let budget = FrontendBudgetV2::standard_v2().expect("standard budget");
     let profile = budget.authority_profile().expect("budget profile");
-    let module = ModuleIdV2::try_new("app", location.clone()).expect("module identity");
-    let mut builder =
-        ModuleAuthorityBuilderV2::try_new(profile.clone(), host.clone()).expect("module builder");
-    builder
-        .try_add_module(ModuleNodeInputV2 {
-            module_id: module.clone(),
-            location: location.clone(),
-        })
-        .expect("module node admits");
-    let modules = builder
-        .finish(
-            CurrentModuleSelectionInputV2 {
-                module_id: module,
-                location: location.clone(),
-            },
-            VersionV2::new(1, 0, 0),
-        )
-        .expect("module authority seals");
     let relations = RelationCatalogV2::try_new(
         vec![RelationSourceInputV2 {
             authority: quanta_gqlang_v2_sema::RelationAuthorityV2::Host,
@@ -172,13 +170,7 @@ fn authority_with_records_binding_v3(
                 .expect("provenance namespace"),
             qualified_name: host_id.to_owned(),
             lookup_name: "records".to_owned(),
-            row: RecordTypeV1::try_new(vec![RecordFieldTypeV1::try_new(
-                "id",
-                id_type,
-                location.clone(),
-            )
-            .expect("id field")])
-            .expect("records row"),
+            row,
             cardinality: CardinalityV1::Bag,
             provenance: "host".to_owned(),
             location: location.clone(),
@@ -188,6 +180,42 @@ fn authority_with_records_binding_v3(
         profile.clone(),
     )
     .expect("relation catalog");
+    let module = ModuleIdV2::try_new("app", location.clone()).expect("module identity");
+    let mut builder =
+        ModuleAuthorityBuilderV2::try_new(profile.clone(), host.clone()).expect("module builder");
+    builder
+        .try_add_module(ModuleNodeInputV2 {
+            module_id: module.clone(),
+            location: location.clone(),
+        })
+        .expect("module node admits");
+    if let Some(name) = view_name {
+        let relation_type = relations
+            .get("records")
+            .expect("the registered host relation")
+            .relation_type()
+            .clone();
+        builder
+            .try_add_external(ExternalCatalogAssetInputV2 {
+                module_name: "app".to_owned(),
+                local_name: name.to_owned(),
+                kind_token: "view".to_owned(),
+                typed_payload: ExternalCatalogPayloadInputV2::View(relation_type),
+                provenance: "host".to_owned(),
+                location: location.clone(),
+                dependencies: Vec::new(),
+            })
+            .expect("external View is admitted");
+    }
+    let modules = builder
+        .finish(
+            CurrentModuleSelectionInputV2 {
+                module_id: module,
+                location: location.clone(),
+            },
+            VersionV2::new(1, 0, 0),
+        )
+        .expect("module authority seals");
     let graph_references = GraphReferenceCatalogV2::try_new(
         vec![
             GraphReferenceInputV2 {

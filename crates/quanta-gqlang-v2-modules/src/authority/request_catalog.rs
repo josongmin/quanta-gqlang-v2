@@ -267,6 +267,8 @@ impl DocumentCatalogValidatorV2<'_> {
     /// Seal final catalog facts under the original request root. The complete
     /// retained output and largest producer/diagnostic scratch are admitted
     /// before activation validation or dependency cloning starts.
+    /// Ownership refusals leave the validator unchanged. Once the topology
+    /// and all family references are authenticated, any failure closes it.
     pub fn validate_predeclared_with_request_owner_v3(
         &mut self,
         topology: AdmittedDocumentViewTopologyProofV3,
@@ -298,14 +300,7 @@ impl DocumentCatalogValidatorV2<'_> {
         {
             return Err(DocumentCatalogRequestErrorV3::ForeignTopology);
         }
-        let DocumentCatalogFinalInputV3 {
-            profile_admissions,
-            activations,
-            require_certified_directives,
-            family_references,
-        } = input;
-        let family_slots = family_references.len();
-        for reference in &family_references {
+        for reference in &input.family_references {
             reference
                 .target
                 ._permit
@@ -317,6 +312,29 @@ impl DocumentCatalogValidatorV2<'_> {
                 return Err(DocumentCatalogRequestErrorV3::Phase);
             }
         }
+
+        let result = self.seal_authenticated_catalog_v3(topology, input, root, source_id, source);
+        if result.is_err() {
+            self.phase = DocumentCatalogPhaseV2::Failed;
+        }
+        result
+    }
+
+    fn seal_authenticated_catalog_v3(
+        &mut self,
+        topology: AdmittedDocumentViewTopologyProofV3,
+        input: DocumentCatalogFinalInputV3,
+        root: &FrontendRequestMaterializationRootV3<'_>,
+        source_id: SourceIdV2,
+        source: &str,
+    ) -> Result<AdmittedDocumentCatalogAuthorityV3, DocumentCatalogRequestErrorV3> {
+        let DocumentCatalogFinalInputV3 {
+            profile_admissions,
+            activations,
+            require_certified_directives,
+            family_references,
+        } = input;
+        let family_slots = family_references.len();
         let translation_bytes = family_slots
             .checked_mul(std::mem::size_of::<DocumentCatalogFamilyReferenceInputV2>())
             .and_then(|bytes| {
@@ -358,22 +376,13 @@ impl DocumentCatalogValidatorV2<'_> {
         };
         let demand =
             request_final_catalog_bytes_v3(&input, &topology.proof, &self.parts.external_catalog)
-                .ok_or_else(|| {
-                self.phase = DocumentCatalogPhaseV2::Failed;
-                DocumentCatalogRequestErrorV3::DemandOverflow
-            })?;
+                .ok_or(DocumentCatalogRequestErrorV3::DemandOverflow)?;
         let retained = root
             .reserve_v3(source_id, source, demand.retained_bytes)
-            .map_err(|error| {
-                self.phase = DocumentCatalogPhaseV2::Failed;
-                DocumentCatalogRequestErrorV3::Storage(error)
-            })?;
+            .map_err(DocumentCatalogRequestErrorV3::Storage)?;
         let scratch = root
             .reserve_v3(source_id, source, demand.scratch_bytes)
-            .map_err(|error| {
-                self.phase = DocumentCatalogPhaseV2::Failed;
-                DocumentCatalogRequestErrorV3::Storage(error)
-            })?;
+            .map_err(DocumentCatalogRequestErrorV3::Storage)?;
         match self.validate_predeclared(topology.proof, input) {
             Ok(value) => {
                 drop(scratch);

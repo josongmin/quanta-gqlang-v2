@@ -17,29 +17,31 @@ fuzz_target!(|data: &[u8]| {
     let source = String::from_utf8_lossy(data);
     match parse_document(&source, &HirBuilderV1::new()) {
         Ok(parsed) => {
-            let items = parsed
-                .items
-                .iter()
-                .map(SurfaceItemV1::to_program_item)
-                .collect::<Vec<_>>();
+            assert_eq!(parsed.source_len, source.len());
             let document = HirDocumentV1 {
                 source_id: SourceIdV2::from_raw(0),
-                source_len: source.len(),
-                items: items.clone(),
+                source_len: parsed.source_len,
+                items: parsed
+                    .items
+                    .into_iter()
+                    .map(SurfaceItemV1::into_program_item)
+                    .collect(),
             };
             assert!(
                 check_document_v2(&document).is_ok(),
                 "parser accepted invalid HIR"
             );
-            let canonical = format_document(&items);
+            let canonical = format_document(&document.items);
             let reparsed = parse_document(&canonical, &HirBuilderV1::new())
                 .expect("formatted accepted document must parse");
+            assert_eq!(reparsed.source_len, canonical.len());
             let reparsed_items = reparsed
                 .items
-                .iter()
-                .map(SurfaceItemV1::to_program_item)
+                .into_iter()
+                .map(SurfaceItemV1::into_program_item)
                 .collect::<Vec<_>>();
-            let original_structure = items
+            let original_structure = document
+                .items
                 .iter()
                 .map(support::structural_witness)
                 .collect::<Vec<_>>();

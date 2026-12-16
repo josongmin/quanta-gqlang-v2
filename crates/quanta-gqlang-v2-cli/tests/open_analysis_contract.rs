@@ -124,9 +124,7 @@ fn file_ingress_enforces_exact_utf8_source_budget() {
 /// CLI-02: the shared trim-empty guard fails closed through BOTH ingress
 /// modes. Each case asserts exit 2, empty stdout, error class `usage`, the
 /// exact message, and exactly one usage block. The positive file-ingress
-/// neighbor is `v3_cli_fmt_idempotence.rs::shipped_examples_pass_cli_file_frontdoors_v1`:
-/// it runs `query --file` for every shipped example and checks incomplete
-/// analysis with one retained item.
+/// neighbor is `v3_cli_fmt_idempotence.rs::shipped_example_uses_both_cli_file_frontdoors`.
 #[test]
 fn empty_inputs_reject_at_the_shared_ingress_guard() {
     let empty_file = TempFileV1::new("zero-byte", b"");

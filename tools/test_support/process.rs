@@ -18,14 +18,15 @@ impl Drop for ReapedChild {
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<io::Result<Vec<u8>>> {
     let (sender, receiver) = mpsc::channel();
-    drop(std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = match pipe {
-            Some(mut pipe) => pipe.read_to_end(&mut bytes).map(|_| bytes),
-            None => Ok(bytes),
-        };
-        drop(sender.send(result));
-    }));
+    if let Some(mut pipe) = pipe {
+        drop(std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+            drop(sender.send(result));
+        }));
+    } else {
+        drop(sender.send(Ok(Vec::new())));
+    }
     receiver
 }
 
@@ -47,18 +48,21 @@ pub(crate) fn wait_bounded(
     let stdout = drain(child.0.stdout.take());
     let stderr = drain(child.0.stderr.take());
     let stdin = child.0.stdin.take();
-    let (sender, written) = mpsc::channel();
-    drop(std::thread::spawn(move || {
-        let result = match (stdin, input) {
-            (Some(mut pipe), Some(bytes)) => pipe.write_all(&bytes),
-            (_, None) => Ok(()),
-            (None, Some(_)) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "stdin is not piped",
-            )),
-        };
-        drop(sender.send(result));
-    }));
+    let written = if let Some(bytes) = input {
+        let mut pipe = stdin
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "stdin is not piped"))?;
+        let (sender, receiver) = mpsc::channel();
+        drop(std::thread::spawn(move || {
+            let result = pipe.write_all(&bytes);
+            drop(pipe);
+            drop(sender.send(result));
+        }));
+        Some(receiver)
+    } else {
+        // Deliver EOF without a writer thread when the caller sends no bytes.
+        drop(stdin);
+        None
+    };
 
     let remaining = || timeout.saturating_sub(started.elapsed());
     let timed_out = || {
@@ -79,7 +83,9 @@ pub(crate) fn wait_bounded(
     // Pipe EOF is bounded too: an inherited writer cannot extend the watchdog.
     let stdout = stdout.recv_timeout(remaining()).map_err(pipe_error)??;
     let stderr = stderr.recv_timeout(remaining()).map_err(pipe_error)??;
-    written.recv_timeout(remaining()).map_err(pipe_error)??;
+    if let Some(written) = written {
+        written.recv_timeout(remaining()).map_err(pipe_error)??;
+    }
     Ok(Output {
         status,
         stdout,

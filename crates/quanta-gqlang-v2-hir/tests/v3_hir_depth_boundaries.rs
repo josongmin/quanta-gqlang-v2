@@ -10,46 +10,10 @@ use quanta_gqlang_v2_hir::{
     SpanV1,
 };
 
-#[path = "../../../tools/test_support/process.rs"]
-mod process;
+#[path = "../../../tools/test_support/exact_test_child.rs"]
+mod exact_test_child;
 
-fn assert_exact_child_passes(test_name: &str, env_name: &str, mode: &str, sentinel: &str) {
-    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
-    command
-        .args(["--exact", test_name, "--nocapture"])
-        .env(env_name, mode)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let child = command.spawn().expect("child process starts");
-    let output = process::wait_bounded(child, None, std::time::Duration::from_secs(10))
-        .expect("child process finishes within watchdog");
-    assert!(
-        output.status.success(),
-        "{test_name} {mode} child status: {}; stderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"),
-        "{test_name} {mode} selected zero or multiple tests: {stdout}"
-    );
-    // An env-absent child returns early and still reports "1 passed", so the
-    // summary line alone cannot prove the body ran. The child prints this
-    // sentinel only after it has read its env var and entered body execution.
-    assert!(
-        stdout.contains(sentinel),
-        "{test_name} {mode} child returned before entering its body (missing {sentinel}): {stdout}"
-    );
-}
-
-#[test]
-fn raw_deep_drop_child() {
-    let Some(mode) = std::env::var_os("QGLANG_RAW_HIR_DROP_CHILD") else {
-        return;
-    };
-    let mode = mode.to_str().expect("known child mode");
-    println!("QGLANG_RAW_HIR_DROP_CHILD_RAN:{mode}");
+fn drop_raw_hir(mode: &str) {
     let builder = HirBuilderV1::new();
     let span = SpanV1::new(0, 1);
     match mode {
@@ -110,22 +74,14 @@ fn raw_deep_drop_child() {
 
 #[test]
 fn direct_raw_hir_roots_drop_without_stack_abort() {
-    for mode in ["relation", "document", "value", "bool", "shape", "mixed"] {
-        assert_exact_child_passes(
-            "raw_deep_drop_child",
-            "QGLANG_RAW_HIR_DROP_CHILD",
-            mode,
-            &format!("QGLANG_RAW_HIR_DROP_CHILD_RAN:{mode}"),
-        );
-    }
+    exact_test_child::run_cases(
+        "direct_raw_hir_roots_drop_without_stack_abort",
+        &["relation", "document", "value", "bool", "shape", "mixed"],
+        drop_raw_hir,
+    );
 }
 
-#[test]
-fn extreme_owned_hir_child() {
-    if std::env::var_os("QGLANG_DEEP_HIR_CHILD").is_none() {
-        return;
-    }
-    println!("QGLANG_DEEP_HIR_CHILD_RAN");
+fn reject_extreme_owned_hir() {
     let builder = HirBuilderV1::new();
     let span = SpanV1::new(0, 1);
     let mut relation = builder.relation_source("r", span, None, span);
@@ -240,11 +196,12 @@ fn extreme_owned_hir_child() {
 
 #[test]
 fn extreme_owned_hir_rejects_without_abort() {
-    assert_exact_child_passes(
-        "extreme_owned_hir_child",
-        "QGLANG_DEEP_HIR_CHILD",
-        "1",
-        "QGLANG_DEEP_HIR_CHILD_RAN",
+    exact_test_child::run_cases(
+        "extreme_owned_hir_rejects_without_abort",
+        &["owned"],
+        |_| {
+            reject_extreme_owned_hir();
+        },
     );
 }
 

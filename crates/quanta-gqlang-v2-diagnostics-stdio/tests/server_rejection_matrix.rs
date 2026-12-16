@@ -4,7 +4,10 @@
     reason = "protocol tests inspect exact JSON response fields"
 )]
 
-use quanta_gqlang_v2_diagnostics_stdio::server::DiagnosticsServerV2;
+#[path = "../../../tools/test_support/documented_tokens.rs"]
+mod documented_tokens;
+
+use quanta_gqlang_v2_diagnostics_stdio::server::{DiagnosticsServerV2, READ_ONLY_METHOD_NAMES_V2};
 use serde_json::Value;
 
 fn dispatch(line: &str) -> Result<Value, (&'static str, String)> {
@@ -30,9 +33,13 @@ fn method_rejection_retains_a_valid_request_id() {
 /// every other method name (including retired protocol verbs) is rejected.
 #[test]
 fn only_the_advertised_read_only_method_is_admitted() {
+    assert_eq!(READ_ONLY_METHOD_NAMES_V2, ["v3_diagnostics"]);
     assert_eq!(
-        quanta_gqlang_v2_diagnostics_stdio::server::READ_ONLY_METHOD_NAMES_V2,
-        ["v3_diagnostics"]
+        documented_tokens::documented_tokens(
+            include_str!("../../../docs/language/README.md"),
+            "supported-diagnostics-methods"
+        ),
+        READ_ONLY_METHOD_NAMES_V2
     );
     for method in [
         "shutdown",

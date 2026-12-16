@@ -170,8 +170,7 @@ pub(super) struct QueryTypeInputsV2<'a> {
     pub(super) bound: &'a dyn BinderEvidenceReaderV3,
     pub(super) builtins: &'a dyn BuiltinEvidenceReaderV3,
     pub(super) extended: &'a ExtendedSourceRegistryViewV2,
-    pub(super) view_source_targets: &'a InlineViewPlanV2,
-    pub(super) view_relation_roots: &'a InlineViewPlanV2,
+    pub(super) inline_views: &'a InlineViewPlanV2<'a>,
     pub(super) owners: BTreeMap<(HirNodeIdV1, usize), ResolvedTypeInputValueV2>,
     pub(super) entries: Vec<ResolvedTypeInputEntryV2>,
     pub(super) rows: Vec<DeferredRelationRowInputV2>,
@@ -201,10 +200,10 @@ impl QueryTypeInputsV2<'_> {
             source_id: self.source_id,
             node_id: relation.id,
         };
-        if let Some(view) = self.view_source_targets.source_target_for(relation.id) {
+        if let Some(view) = self.inline_views.source_target_for(relation.id) {
             match view {
                 ViewSourceTargetV2::Inline(view) => {
-                    let Some(target_root) = self.view_relation_roots.relation_root_for(view) else {
+                    let Some(target_root) = self.inline_views.relation_root_for(view) else {
                         if self.error.is_none() {
                             self.error = Some(document_failure(
                                 "sema.unmaterialized_view_source",

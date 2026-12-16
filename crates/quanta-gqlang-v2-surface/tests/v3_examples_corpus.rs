@@ -12,18 +12,19 @@
 //! `docs/language/examples_index.md` is the only maintained file list; the
 //! README entrypoints link to it instead of copying the corpus.
 //!
-//! Scope is deliberately parse+format only. Whether an example compiles end to
-//! end is a different claim owned by the pipeline/conformance rails, and one
-//! example (`use_pack/secure_pack.qglang`) is schema-bound and fails closed
-//! downstream by design.
+//! Scope is deliberately parse+format only. Bounded frontend compilation and
+//! open/closed authority dispositions belong to the conformance rails.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 mod support;
 
-use quanta_gqlang_v2_hir::HirBuilderV1;
-use quanta_gqlang_v2_surface::{format_document, parse_document};
+#[path = "../../../tools/test_support/shipped_examples.rs"]
+mod shipped_examples;
+
+use quanta_gqlang_v2_hir::{HirBuilderV1, ProgramItemHirV1};
+use quanta_gqlang_v2_surface::{format_document, parse_document, SurfaceItemV1};
 use sha2::{Digest, Sha256};
 
 // One maintained path list remains in examples_index.md. These review pins are
@@ -46,45 +47,8 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Every `*.qglang` under `examples/`, as repo-relative slash paths, sorted.
 fn corpus_paths() -> Vec<String> {
-    fn walk(dir: &Path, out: &mut Vec<String>, root: &Path) {
-        // Fail closed: an unreadable or missing directory must not silently
-        // shrink the corpus to nothing (a shorter corpus is not a pass).
-        let entries = std::fs::read_dir(dir)
-            .unwrap_or_else(|err| panic!("read example directory {dir:?}: {err}"));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|err| panic!("read example entry in {dir:?}: {err}"));
-            let path = entry.path();
-            let kind = entry
-                .file_type()
-                .unwrap_or_else(|err| panic!("read example file type {path:?}: {err}"));
-            assert!(
-                !kind.is_symlink(),
-                "example corpus must not follow symlinks: {path:?}"
-            );
-            if kind.is_dir() {
-                walk(&path, out, root);
-            } else if kind.is_file() && path.extension().is_some_and(|e| e == "qglang") {
-                let rel = path
-                    .strip_prefix(root)
-                    .expect("corpus file is under the repo root")
-                    .components()
-                    .map(|part| {
-                        part.as_os_str()
-                            .to_str()
-                            .expect("example path must be UTF-8")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("/");
-                out.push(rel);
-            }
-        }
-    }
-    let root = repo_root();
-    let mut out = Vec::new();
-    walk(&root.join("examples"), &mut out, &root);
-    out.sort();
+    let out = shipped_examples::shipped_example_paths(&repo_root());
     assert_eq!(
         out.len(),
         EXPECTED_EXAMPLE_COUNT,
@@ -108,31 +72,17 @@ fn corpus_paths() -> Vec<String> {
     out
 }
 
-/// Parse one example and return its canonical text.
-fn canonical_text_v1(src: &str, path: &str) -> String {
-    let builder = HirBuilderV1::new();
-    let doc = parse_document(src, &builder)
-        .unwrap_or_else(|diag| panic!("{path}: shipped example must parse, got {diag:?}"));
-    let items: Vec<_> = doc
-        .items
-        .iter()
-        .map(quanta_gqlang_v2_surface::SurfaceItemV1::to_program_item)
-        .collect();
-    format_document(&items)
-}
-
-/// The independent visitor witness of one example's parsed items, so the
-/// canonical text can be checked for structural preservation rather than only
-/// fixed-point stability.
-fn canonical_witness_v1(src: &str, path: &str) -> Vec<Vec<String>> {
-    let builder = HirBuilderV1::new();
-    let doc = parse_document(src, &builder)
+fn parse_example(src: &str, path: &str) -> Vec<ProgramItemHirV1> {
+    let doc = parse_document(src, &HirBuilderV1::new())
         .unwrap_or_else(|diag| panic!("{path}: shipped example must parse, got {diag:?}"));
     doc.items
-        .iter()
-        .map(quanta_gqlang_v2_surface::SurfaceItemV1::to_program_item)
-        .map(|item| support::structural_witness(&item))
+        .into_iter()
+        .map(SurfaceItemV1::into_program_item)
         .collect()
+}
+
+fn example_witness(items: &[ProgramItemHirV1]) -> Vec<Vec<String>> {
+    items.iter().map(support::structural_witness).collect()
 }
 
 #[test]
@@ -147,20 +97,23 @@ fn every_shipped_example_parses_and_round_trips() {
     for path in &paths {
         let src = std::fs::read_to_string(repo_root().join(path))
             .unwrap_or_else(|err| panic!("read {path}: {err}"));
-        let text = canonical_text_v1(&src, path);
+        let authored = parse_example(&src, path);
+        let text = format_document(&authored);
         assert!(!text.is_empty(), "{path}: canonical text must not be empty");
+
+        let canonical = parse_example(&text, path);
 
         // The canonical text must preserve the example's authored structure, not
         // merely be a fixed point: a formatter arm that drops a field would still
         // round-trip. Compare the independent visitor witness of both parses.
         assert_eq!(
-            canonical_witness_v1(&src, path),
-            canonical_witness_v1(&text, path),
+            example_witness(&authored),
+            example_witness(&canonical),
             "{path}: canonical formatting changed the parsed structure"
         );
 
         // Fixed point: the canonical text parses again and re-renders identically.
-        let text2 = canonical_text_v1(&text, path);
+        let text2 = format_document(&canonical);
         assert_eq!(
             text2, text,
             "{path}: format -> parse -> format must be a fixed point"

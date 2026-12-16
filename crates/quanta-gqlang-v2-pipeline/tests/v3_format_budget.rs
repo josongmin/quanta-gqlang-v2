@@ -85,3 +85,26 @@ fn input_rejection_keeps_its_exact_span_and_reserved_alias_formats() {
         "from t as where"
     );
 }
+
+#[test]
+fn bounded_formatter_output_is_a_fixed_point_across_source_shapes() {
+    let budget = FrontendBudgetV2::standard_v2().expect("standard budget");
+    let id = SourceIdV2::from_raw(94);
+    for source in [
+        "from   users   u  |  where  u.id>1  | project u.id  as  id ,u.name as name",
+        "from findings f | join repos r on f.repo = r.id | group by f.repo | order by f.score desc",
+        "from users u | project u.id as id => { id: u.id, tags: [ u.t1 ] }",
+        "let  x =  1 +  2*3",
+        "rule reachable : x  if exists y in ( edge(x,y) and y > 0 )",
+        "let label = \"a \\\"quoted\\\" b\"",
+        "from t as where",
+    ] {
+        let canonical = format_source_document_v2(id, source, &budget).expect("format source");
+        assert!(!canonical.trim().is_empty(), "{source}");
+        assert_eq!(
+            format_source_document_v2(id, &canonical, &budget).expect("format canonical source"),
+            canonical,
+            "{source}"
+        );
+    }
+}

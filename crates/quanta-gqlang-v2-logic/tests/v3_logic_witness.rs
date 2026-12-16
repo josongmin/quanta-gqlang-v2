@@ -101,60 +101,33 @@ fn every_subkind_retains_the_exact_resolved_depth() {
     }
 }
 
-// No FIND family keeps an acyclic bypass: every admitted contract is bound over
-// a relation that can revisit nodes.
+// These three policies are independent of authored depth. Seal each subkind
+// once, then check the public contract and its retained witness payload.
 #[test]
-fn every_subkind_binds_a_cyclic_relation_shape() {
+fn every_subkind_retains_shape_dedup_and_tie_break() {
     for kind in ALL_KINDS {
+        let dedup = match kind {
+            GraphQueryKindV1::Reachability => DedupIdentityV1::Endpoints,
+            GraphQueryKindV1::Flow | GraphQueryKindV1::Taint | GraphQueryKindV1::Path => {
+                DedupIdentityV1::NodeSequence
+            }
+            GraphQueryKindV1::Slice | GraphQueryKindV1::PointsTo | GraphQueryKindV1::Summary => {
+                DedupIdentityV1::NodeSet
+            }
+        };
         let contract = contract(kind, 2);
+        let witness = contract.witness();
         assert_eq!(contract.shape(), RelationShapeV1::Cyclic, "{kind:?}");
-        assert_eq!(
-            contract.witness().shape(),
-            RelationShapeV1::Cyclic,
-            "{kind:?}"
-        );
-    }
-}
-
-// Dedup identity is retained per subkind: route-distinguishing families keep the
-// full node sequence, reachability collapses to its endpoint pair, and
-// node-set families dedup by the nodes they touch.
-#[test]
-fn dedup_identity_is_retained_per_subkind() {
-    let expected = [
-        (GraphQueryKindV1::Reachability, DedupIdentityV1::Endpoints),
-        (GraphQueryKindV1::Flow, DedupIdentityV1::NodeSequence),
-        (GraphQueryKindV1::Slice, DedupIdentityV1::NodeSet),
-        (GraphQueryKindV1::Taint, DedupIdentityV1::NodeSequence),
-        (GraphQueryKindV1::Path, DedupIdentityV1::NodeSequence),
-        (GraphQueryKindV1::PointsTo, DedupIdentityV1::NodeSet),
-        (GraphQueryKindV1::Summary, DedupIdentityV1::NodeSet),
-    ];
-    assert_eq!(
-        expected.len(),
-        ALL_KINDS.len(),
-        "the dedup table covers every subkind"
-    );
-    for (kind, dedup) in expected {
-        let contract = contract(kind, 2);
+        assert_eq!(witness.shape(), RelationShapeV1::Cyclic, "{kind:?}");
         assert_eq!(contract.dedup(), dedup, "{kind:?}");
-        assert_eq!(contract.witness().dedup(), dedup, "{kind:?}");
-    }
-}
-
-// The canonical tie-break is part of every admitted contract; a contract that
-// discarded it would not be reproducible under a cap.
-#[test]
-fn tie_break_is_retained_for_every_subkind() {
-    for kind in ALL_KINDS {
-        let contract = contract(kind, 2);
+        assert_eq!(witness.dedup(), dedup, "{kind:?}");
         assert_eq!(
             contract.tie_break(),
             WitnessTieBreakV1::ShortestThenLexical,
             "{kind:?}"
         );
         assert_eq!(
-            contract.witness().tie_break(),
+            witness.tie_break(),
             WitnessTieBreakV1::ShortestThenLexical,
             "{kind:?}"
         );

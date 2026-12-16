@@ -183,6 +183,13 @@ before decoded payload allocation; no decoder branch silently discards an escape
 
 CLI:
 
+<!-- supported-cli-commands:start -->
+- `query`
+- `fmt`
+- `v3-query`
+- `v3-fmt`
+<!-- supported-cli-commands:end -->
+
 1. `query` and `v3-query` are the same command
 2. `fmt` and `v3-fmt` are the same command
 3. `query` parses multi-item documents through open analysis, without a host

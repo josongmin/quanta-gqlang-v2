@@ -111,9 +111,7 @@ pub use declaration::{
 };
 use depth::{check_relation_depth_impl, DepthScratchRequestV3};
 use expression_materialization::{materialize_bool, materialize_declaration_expr};
-use inline_view::{
-    collect_inline_view_plan, inline_query_for_decl, InlineViewPlanV2, ViewSourceTargetV2,
-};
+use inline_view::{collect_inline_view_plan, InlineViewPlanV2, ViewSourceTargetV2};
 use item_resolution::{
     resolve_catalog_family_reference, resolve_check_item, resolve_composition_explain,
     resolve_graph_item, resolve_graph_target_use, resolve_presentation_item, ModuleImportAdapterV2,
@@ -407,28 +405,11 @@ pub fn resolve_checked_document_v2(
                 format!("modules predeclaration source-index attachment failed: {error:?}"),
             )
         })?;
-    let mut inline_views = collect_inline_view_plan(
-        declared.checked().checked().document(),
-        declared.checked().source_id(),
-        authority,
-        &extended,
-        &catalog_items,
-        &mut validator,
-        &mut steps,
-    )?;
-    // Modules owns the only View graph. Sema supplies direct use facts once,
-    // materializes only in its opaque dependency-first order, and hands the
-    // exact proof back to the same validator for final sealing.
-    let topology = validator
-        .validate_view_topology(std::mem::take(&mut inline_views.dependency_edges))
-        .map_err(module_failure)?;
-    let result = bodies::resolve_document_bodies(
+    let (result, topology) = bodies::resolve_document_bodies(
         &declared,
         authority,
         &extended,
         &catalog_items,
-        &mut inline_views,
-        &topology,
         &mut validator,
         &mut steps,
     )?;
@@ -464,8 +445,7 @@ impl SemanticStepCounterV2 {
         source_id: SourceIdV2,
         span: SpanV1,
     ) -> Result<(), FrontendFailureV2> {
-        self.used = self.used.saturating_add(1);
-        if self.used > self.limit {
+        if self.used >= self.limit {
             return Err(document_failure(
                 "frontend.resource_limit_exceeded",
                 source_id,
@@ -473,6 +453,7 @@ impl SemanticStepCounterV2 {
                 "semantic_steps exceeds frontend limit",
             ));
         }
+        self.used += 1;
         Ok(())
     }
 }

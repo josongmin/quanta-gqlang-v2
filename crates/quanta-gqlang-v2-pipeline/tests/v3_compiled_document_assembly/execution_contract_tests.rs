@@ -436,6 +436,65 @@ fn composition_producer_and_with_identity_are_assembled_exactly() {
 }
 
 #[test]
+fn sequential_query_producers_keep_authored_order_and_exact_scan_bindings() {
+    let source = "let zebra = from records r | project r.id as id \
+                  let alpha = from zebra z | project z.id as id \
+                  from alpha a | project a.id as id with alpha";
+    let compiled = compile_source_document_v3(DOC_SOURCE, source, &authority_with_records())
+        .expect("two dependent Query producers compile");
+    let [item] = compiled.execution().items() else {
+        panic!("the document publishes one Composition item");
+    };
+    let execution = item.composition().expect("Composition execution payload");
+    let [first, second] = execution.bindings() else {
+        panic!("both authored LET producers must be retained");
+    };
+    assert_eq!(
+        [
+            (first.binding().name(), first.binding().ordinal()),
+            (second.binding().name(), second.binding().ordinal()),
+        ],
+        [("zebra", 0), ("alpha", 1)]
+    );
+    assert_ne!(first.producer_item_id(), second.producer_item_id());
+    assert_eq!(execution.with_binding(), second.binding());
+
+    let first_relation = first.relation().expect("first Query relation");
+    let second_relation = second.relation().expect("second Query relation");
+    let body = execution.body_relation().expect("body Query relation");
+    for (relation, item_id, authority, binding) in [
+        (
+            first_relation,
+            first.producer_item_id(),
+            ExecutionRelationAuthorityV3::Host,
+            None,
+        ),
+        (
+            second_relation,
+            second.producer_item_id(),
+            ExecutionRelationAuthorityV3::CompositionBinding,
+            Some(first.binding()),
+        ),
+        (
+            body,
+            execution.body_item_id(),
+            ExecutionRelationAuthorityV3::CompositionBinding,
+            Some(second.binding()),
+        ),
+    ] {
+        assert_eq!(relation.item_id(), item_id);
+        assert_eq!(relation.root().family(), AlgebraFamilyV2::Project);
+        let [scan] = relation.root().children() else {
+            panic!("each Query projects exactly one scan");
+        };
+        assert_eq!(scan.family(), AlgebraFamilyV2::Scan);
+        let source = scan.source().expect("each scan keeps its source");
+        assert_eq!(source.authority(), authority);
+        assert_eq!(source.composition_binding(), binding);
+    }
+}
+
+#[test]
 fn graph_composition_producer_is_logic_checked_and_fully_projected() {
     let authority = source_policy_authority();
     let unbounded = "let paths = find path api.entry -> db.write \
@@ -931,11 +990,13 @@ fn compiling_long_flat_boolean_chain_rejects_at_structural_depth_budget() {
 
 #[test]
 fn source_bound_v3_digests_match_the_shared_golden_vectors() {
-    let mut selected = 0;
-    for row in include_str!("../fixtures/execution-v3-vectors.tsv")
-        .lines()
-        .skip(1)
-    {
+    let mut rows = include_str!("../fixtures/execution-v3-vectors.tsv").lines();
+    assert_eq!(
+        rows.next(),
+        Some("case\tprofile\tsource_id\tsource\tsource_digest\tcontract_digest\tqualification_digest")
+    );
+    let mut selected = BTreeSet::new();
+    for row in rows {
         let fields = row.split('\t').collect::<Vec<_>>();
         assert_eq!(fields.len(), 7, "malformed vector row: {row}");
         let [case, profile, raw_source_id, source, source_hex, contract_hex, qualification_hex] =
@@ -943,6 +1004,7 @@ fn source_bound_v3_digests_match_the_shared_golden_vectors() {
         else {
             panic!("malformed vector row: {row}");
         };
+        assert!(selected.insert(*case), "duplicate vector case: {case}");
         let authority = match *profile {
             "records_host" => authority_with_records(),
             "records_host_string_id" => authority_with_records_type(ValueTypeV1::string()),
@@ -976,11 +1038,36 @@ fn source_bound_v3_digests_match_the_shared_golden_vectors() {
             [*source_hex, *contract_hex, *qualification_hex],
             "{case}"
         );
-        selected += 1;
     }
     assert_eq!(
-        selected, 24,
-        "the shared V3 corpus must cover every standalone family"
+        selected,
+        BTreeSet::from([
+            "records_base",
+            "records_host_string_id",
+            "records_other_source",
+            "records_whitespace",
+            "records_schema",
+            "files_canonical",
+            "files_host",
+            "composition_limit_2",
+            "composition_limit_3",
+            "literal_i128_min",
+            "literal_float",
+            "literal_negative_zero",
+            "literal_bool",
+            "literal_utf8",
+            "literal_null",
+            "flat_exists_mixed",
+            "graph_taint",
+            "check_hybrid",
+            "presentation_explain",
+            "presentation_show",
+            "presentation_describe",
+            "presentation_sample",
+            "presentation_compare",
+            "presentation_export",
+        ]),
+        "the shared V3 corpus must retain its named source and authority cases"
     );
 }
 

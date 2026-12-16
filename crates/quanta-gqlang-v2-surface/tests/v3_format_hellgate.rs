@@ -6,11 +6,8 @@
 
 mod support;
 
-#[path = "../../../tools/test_support/process.rs"]
-mod process;
-
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+#[path = "../../../tools/test_support/exact_test_child.rs"]
+mod exact_test_child;
 
 use quanta_gqlang_v2_hir::{
     AdmissionV1, BoolExprKindV1, CatalogPayloadV1, GraphConstraintsV1, GraphEndpointsV1,
@@ -63,12 +60,7 @@ fn explicit_reserved_aliases_survive_every_relation_container() {
     assert_eq!(format_item(&parse("from t as ordinary")), "from t ordinary");
 }
 
-#[test]
-fn deep_shape_formatter_child() {
-    if std::env::var_os("QGLANG_DEEP_SHAPE_FORMAT_CHILD").is_none() {
-        return;
-    }
-
+fn assert_deep_shape_render() {
     let builder = HirBuilderV1::new();
     let span = SpanV1::new(0, 1);
     let mut shape = builder.shape_leaf(builder.int("1", span), span);
@@ -94,86 +86,39 @@ fn deep_shape_formatter_child() {
         "deep shape output differs from the complete {}-byte expectation",
         expected.len()
     );
-
-    println!("qglang-deep-complete:deep_shape_formatter_child");
 }
 
 #[test]
 fn deep_shape_formatter_is_stack_safe() {
-    assert_deep_relation_child(
-        "deep_shape_formatter_child",
-        "QGLANG_DEEP_SHAPE_FORMAT_CHILD",
-    );
-}
-
-fn run_deep_child(test_name: &str, child_env: &str, enabled: bool) -> Output {
-    let mut command = Command::new(std::env::current_exe().expect("test binary"));
-    command
-        .args(["--exact", test_name, "--nocapture"])
-        .env_remove(child_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if enabled {
-        command.env(child_env, "1");
-    }
-    let child = command.spawn().expect("spawn deep formatter child");
-    process::wait_bounded(child, None, Duration::from_secs(10))
-        .expect("deep formatter child finishes within watchdog")
-}
-
-fn deep_child_completed(output: &Output, test_name: &str) -> bool {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let marker = format!("qglang-deep-complete:{test_name}");
-    output.status.success()
-        && stdout.contains("running 1 test")
-        && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
-        && stdout.lines().filter(|line| *line == marker).count() == 1
-}
-
-fn assert_deep_relation_child(test_name: &str, child_env: &str) {
-    let output = run_deep_child(test_name, child_env, true);
-    assert!(
-        deep_child_completed(&output, test_name),
-        "{test_name} status: {}; stdout: {}; stderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    exact_test_child::run_cases("deep_shape_formatter_is_stack_safe", &["shape"], |_| {
+        assert_deep_shape_render();
+    });
 }
 
 #[test]
 fn deep_child_protocol_rejects_selected_but_unexecuted_work() {
-    for (name, env) in [
-        (
-            "deep_shape_formatter_child",
-            "QGLANG_DEEP_SHAPE_FORMAT_CHILD",
-        ),
-        (
-            "deep_filter_exists_formatter_child",
-            "QGLANG_DEEP_FILTER_FORMAT_CHILD",
-        ),
-        (
-            "deep_join_exists_formatter_child",
-            "QGLANG_DEEP_JOIN_FORMAT_CHILD",
-        ),
-        (
-            "deep_mixed_relation_formatter_child",
-            "QGLANG_DEEP_MIXED_FORMAT_CHILD",
-        ),
-    ] {
-        let output = run_deep_child(name, env, false);
-        assert!(
-            output.status.success(),
-            "ungated child returns successfully"
-        );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("test result: ok. 1 passed;"));
-        assert!(
-            !deep_child_completed(&output, name),
-            "{name}: no work is not completion"
-        );
+    const TEST: &str = "deep_child_protocol_rejects_selected_but_unexecuted_work";
+    const CASE: &str = "unexecuted";
+    const ENTERED: &str = "qglang-child-negative-control-entered";
+    if exact_test_child::selected_case().as_deref() == Some(std::ffi::OsStr::new(CASE)) {
+        println!("{ENTERED}");
+        return;
     }
+
+    let output = exact_test_child::spawn_case(TEST, CASE);
+    assert!(
+        output.status.success(),
+        "the unexecuted child exits successfully"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| *line == ENTERED)
+            .count(),
+        1,
+        "the harness must select this negative control"
+    );
+    assert!(!exact_test_child::completed(&output, TEST, CASE));
 }
 
 #[test]
@@ -252,119 +197,97 @@ fn assert_deep_relation_render(join: bool) {
 }
 
 #[test]
-fn deep_filter_exists_formatter_child() {
-    if std::env::var_os("QGLANG_DEEP_FILTER_FORMAT_CHILD").is_none() {
-        return;
-    }
-    std::thread::Builder::new()
-        .stack_size(128 * 1024)
-        .spawn(|| assert_deep_relation_render(false))
-        .expect("small-stack formatter thread")
-        .join()
-        .expect("small-stack formatter completed");
-    println!("qglang-deep-complete:deep_filter_exists_formatter_child");
-}
-
-#[test]
 fn deep_filter_exists_formatter_is_stack_safe() {
-    assert_deep_relation_child(
-        "deep_filter_exists_formatter_child",
-        "QGLANG_DEEP_FILTER_FORMAT_CHILD",
+    exact_test_child::run_cases(
+        "deep_filter_exists_formatter_is_stack_safe",
+        &["filter"],
+        |_| {
+            assert_deep_render_on_small_stack(|| assert_deep_relation_render(false));
+        },
     );
-}
-
-#[test]
-fn deep_join_exists_formatter_child() {
-    if std::env::var_os("QGLANG_DEEP_JOIN_FORMAT_CHILD").is_none() {
-        return;
-    }
-    std::thread::Builder::new()
-        .stack_size(128 * 1024)
-        .spawn(|| assert_deep_relation_render(true))
-        .expect("small-stack formatter thread")
-        .join()
-        .expect("small-stack formatter completed");
-    println!("qglang-deep-complete:deep_join_exists_formatter_child");
 }
 
 #[test]
 fn deep_join_exists_formatter_is_stack_safe() {
-    assert_deep_relation_child(
-        "deep_join_exists_formatter_child",
-        "QGLANG_DEEP_JOIN_FORMAT_CHILD",
+    exact_test_child::run_cases(
+        "deep_join_exists_formatter_is_stack_safe",
+        &["join"],
+        |_| {
+            assert_deep_render_on_small_stack(|| assert_deep_relation_render(true));
+        },
     );
 }
 
-#[test]
-fn deep_mixed_relation_formatter_child() {
-    if std::env::var_os("QGLANG_DEEP_MIXED_FORMAT_CHILD").is_none() {
-        return;
-    }
+fn assert_deep_render_on_small_stack(render: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(128 * 1024)
-        .spawn(|| {
-            const DEPTH: usize = 3_000;
-            const FILTER_PREFIX: &str = "from f | where exists (";
-            const JOIN_PREFIX: &str = "from l | join r on not exists (";
-
-            let builder = HirBuilderV1::new();
-            let span = SpanV1::new(0, 1);
-            let mut relation = builder.relation_source("leaf", span, None, span);
-            for level in 0..DEPTH {
-                let is_join = level % 2 == 1;
-                let polarity = if is_join {
-                    RelationExistsPolarityV1::NotExists
-                } else {
-                    RelationExistsPolarityV1::Exists
-                };
-                let predicate = builder.relation_exists(polarity, relation, span);
-                relation = if is_join {
-                    builder.inner_join(
-                        builder.relation_source("l", span, None, span),
-                        builder.relation_source("r", span, None, span),
-                        predicate,
-                        span,
-                    )
-                } else {
-                    builder.relation_filter(
-                        builder.relation_source("f", span, None, span),
-                        predicate,
-                        span,
-                    )
-                };
-            }
-            let item = ProgramItemHirV1::from(builder.query(relation, None, span));
-            let rendered = format_item(&item);
-            std::mem::forget(item);
-
-            // The HIR is wrapped from the leaf outward; surface text emits in
-            // the opposite order. This oracle does not call a formatter helper.
-            let mut expected = String::new();
-            for level in (0..DEPTH).rev() {
-                expected.push_str(if level % 2 == 1 {
-                    JOIN_PREFIX
-                } else {
-                    FILTER_PREFIX
-                });
-            }
-            expected.push_str("from leaf");
-            expected.push_str(&")".repeat(DEPTH));
-            assert_eq!(rendered.len(), expected.len());
-            assert!(rendered.starts_with(JOIN_PREFIX));
-            assert!(rendered.ends_with(&format!("from leaf{}", ")".repeat(DEPTH))));
-            assert_eq!(rendered, expected);
-        })
+        .spawn(render)
         .expect("small-stack formatter thread")
         .join()
         .expect("small-stack formatter completed");
-    println!("qglang-deep-complete:deep_mixed_relation_formatter_child");
+}
+
+fn assert_deep_mixed_relation_render() {
+    const DEPTH: usize = 3_000;
+    const FILTER_PREFIX: &str = "from f | where exists (";
+    const JOIN_PREFIX: &str = "from l | join r on not exists (";
+
+    let builder = HirBuilderV1::new();
+    let span = SpanV1::new(0, 1);
+    let mut relation = builder.relation_source("leaf", span, None, span);
+    for level in 0..DEPTH {
+        let is_join = level % 2 == 1;
+        let polarity = if is_join {
+            RelationExistsPolarityV1::NotExists
+        } else {
+            RelationExistsPolarityV1::Exists
+        };
+        let predicate = builder.relation_exists(polarity, relation, span);
+        relation = if is_join {
+            builder.inner_join(
+                builder.relation_source("l", span, None, span),
+                builder.relation_source("r", span, None, span),
+                predicate,
+                span,
+            )
+        } else {
+            builder.relation_filter(
+                builder.relation_source("f", span, None, span),
+                predicate,
+                span,
+            )
+        };
+    }
+    let item = ProgramItemHirV1::from(builder.query(relation, None, span));
+    let rendered = format_item(&item);
+    std::mem::forget(item);
+
+    // The HIR is wrapped from the leaf outward; surface text emits in
+    // the opposite order. This oracle does not call a formatter helper.
+    let mut expected = String::new();
+    for level in (0..DEPTH).rev() {
+        expected.push_str(if level % 2 == 1 {
+            JOIN_PREFIX
+        } else {
+            FILTER_PREFIX
+        });
+    }
+    expected.push_str("from leaf");
+    expected.push_str(&")".repeat(DEPTH));
+    assert_eq!(rendered.len(), expected.len());
+    assert!(rendered.starts_with(JOIN_PREFIX));
+    assert!(rendered.ends_with(&format!("from leaf{}", ")".repeat(DEPTH))));
+    assert_eq!(rendered, expected);
 }
 
 #[test]
 fn deep_mixed_relation_formatter_is_stack_safe() {
-    assert_deep_relation_child(
-        "deep_mixed_relation_formatter_child",
-        "QGLANG_DEEP_MIXED_FORMAT_CHILD",
+    exact_test_child::run_cases(
+        "deep_mixed_relation_formatter_is_stack_safe",
+        &["mixed"],
+        |_| {
+            assert_deep_render_on_small_stack(assert_deep_mixed_relation_render);
+        },
     );
 }
 

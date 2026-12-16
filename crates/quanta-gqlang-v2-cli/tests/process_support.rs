@@ -77,6 +77,21 @@ mod unix {
     }
 
     #[test]
+    fn absent_input_closes_a_piped_stdin() {
+        let child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn stdin echo fixture");
+        let output = super::process::wait_bounded(child, None, Duration::from_secs(10))
+            .expect("no input must still deliver EOF");
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    }
+
+    #[test]
     fn blocked_stdin_writer_cannot_extend_watchdog() {
         let child = Command::new("sh")
             .args(["-c", "exec sleep 30"])

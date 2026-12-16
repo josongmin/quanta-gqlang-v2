@@ -6,22 +6,26 @@
 
 use std::collections::BTreeSet;
 
+#[path = "../../../tools/test_support/shipped_examples.rs"]
+mod shipped_examples;
+
 use quanta_gqlang_v2_conformance::{
     root_family_specs_v2, ExpectedDispositionV2, RootFamilySpecV2, RootFamilyV2, ROOT_FAMILIES_V2,
     SUPPLEMENTAL_SOURCES_V2, UNSUPPORTED_SOURCE_V2,
 };
 use quanta_gqlang_v2_frontend_contract::{
     analyze_source_document_v2, classify_single_source_root_v3, compile_source_document_v3,
-    AlgebraFamilyV2, AnalysisItemV2, AnalysisStatusV2, ClosedFrontendAuthorityBuilderV2,
-    ClosedFrontendAuthorityV2, CompiledItemV2, ExecutionCallTargetV3, ExecutionCardinalityV3,
-    ExecutionCommandPhaseV3, ExecutionEffectV3, ExecutionExpressionShapeV3, ExecutionFamilyV3,
-    ExecutionJoinModeV3, ExecutionScalarTypeV3, ExecutionValueTypeV3, FrontendAuthorityErrorV2,
-    FrontendAuthorityLocationV2, FrontendAuthoritySourceV2, FrontendBudgetV2,
-    FrontendCatalogAssetInputV2, FrontendCatalogPayloadV2, FrontendGraphReferenceInputV2,
-    FrontendLanguageVersionV2, FrontendLockfileInputV2, FrontendPackInputV2,
-    FrontendRelationCardinalityV2, FrontendRelationFieldInputV2, FrontendRelationInputV2,
-    FrontendScalarTypeV2, FrontendSourceRootFamilyV3, FrontendSymbolTargetInputV3,
-    GraphReferenceKindV2, OpenAnalysisAuthorityV2, PlannedItemV2, SemanticItemIdV2, SourceIdV2,
+    format_source_document_v2, AlgebraFamilyV2, AnalysisItemV2, AnalysisStatusV2,
+    ClosedFrontendAuthorityBuilderV2, ClosedFrontendAuthorityV2, CompiledItemV2,
+    ExecutionCallTargetV3, ExecutionCardinalityV3, ExecutionCommandPhaseV3, ExecutionEffectV3,
+    ExecutionExpressionShapeV3, ExecutionFamilyV3, ExecutionJoinModeV3, ExecutionScalarTypeV3,
+    ExecutionValueTypeV3, FrontendAuthorityErrorV2, FrontendAuthorityLocationV2,
+    FrontendAuthoritySourceV2, FrontendBudgetV2, FrontendCatalogAssetInputV2,
+    FrontendCatalogPayloadV2, FrontendGraphReferenceInputV2, FrontendLanguageVersionV2,
+    FrontendLockfileInputV2, FrontendPackInputV2, FrontendRelationCardinalityV2,
+    FrontendRelationFieldInputV2, FrontendRelationInputV2, FrontendScalarTypeV2,
+    FrontendSourceRootFamilyV3, FrontendSymbolTargetInputV3, GraphReferenceKindV2,
+    OpenAnalysisAuthorityV2, PlannedItemV2, SemanticItemIdV2, SourceIdV2,
 };
 
 const HOST: SourceIdV2 = SourceIdV2::from_raw(1);
@@ -495,82 +499,107 @@ fn every_family_compiles_through_the_facade_with_declared_disposition() {
     }
 }
 
-/// A selected acceptance subset reads the actual shipped files. The separate
-/// family registry checks every family, while these cases detect drift between
-/// published source bytes and closed-authority frontend behavior.
+const PLANNED_EXAMPLES: [(&str, &str, ExecutionFamilyV3); 10] = [
+    (
+        "examples/select/basic.qglang",
+        "relation",
+        ExecutionFamilyV3::Relation,
+    ),
+    (
+        "examples/check/hybrid_rule.qglang",
+        "check",
+        ExecutionFamilyV3::Check,
+    ),
+    (
+        "examples/find/taint.qglang",
+        "graph",
+        ExecutionFamilyV3::Graph,
+    ),
+    (
+        "examples/explain/why_no_result.qglang",
+        "presentation",
+        ExecutionFamilyV3::Presentation,
+    ),
+    (
+        "examples/show/capabilities.qglang",
+        "presentation",
+        ExecutionFamilyV3::Presentation,
+    ),
+    (
+        "examples/describe/rule_detail.qglang",
+        "presentation",
+        ExecutionFamilyV3::Presentation,
+    ),
+    (
+        "examples/sample/retrieval.qglang",
+        "presentation",
+        ExecutionFamilyV3::Presentation,
+    ),
+    (
+        "examples/compare/semantic_delta.qglang",
+        "presentation",
+        ExecutionFamilyV3::Presentation,
+    ),
+    (
+        "examples/composition/let_with_find.qglang",
+        "composition",
+        ExecutionFamilyV3::Composition,
+    ),
+    (
+        "examples/require_certified/strict_only.qglang",
+        "meta_require_certified",
+        ExecutionFamilyV3::MetaRequireCertified,
+    ),
+];
+const NON_PLAN_EXAMPLES: [(&str, &str); 7] = [
+    ("examples/view/catalog_users.qglang", "catalog_declaration"),
+    ("examples/rule/shell_exec.qglang", "catalog_declaration"),
+    (
+        "examples/model/embeddings_code.qglang",
+        "catalog_declaration",
+    ),
+    (
+        "examples/pack/security_default.qglang",
+        "catalog_declaration",
+    ),
+    (
+        "examples/profile/strict_review.qglang",
+        "catalog_declaration",
+    ),
+    ("examples/gate/release_gate.qglang", "catalog_declaration"),
+    ("examples/use_pack/secure_pack.qglang", "meta_activation"),
+];
+const REJECTED_EXAMPLE_PATH: &str = "examples/export/sarif.qglang";
+
+/// Check actual shipped source bytes against open and closed frontend contracts.
 #[test]
-fn selected_shipped_examples_compile_with_pinned_frontend_families() {
+fn shipped_examples_cover_the_inventory_with_exact_frontend_dispositions() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)
         .expect("conformance crate is under crates/");
     let authority = closed_authority();
-    let examples = [
-        (
-            "examples/select/basic.qglang",
-            "relation",
-            ExecutionFamilyV3::Relation,
-        ),
-        (
-            "examples/check/hybrid_rule.qglang",
-            "check",
-            ExecutionFamilyV3::Check,
-        ),
-        (
-            "examples/find/taint.qglang",
-            "graph",
-            ExecutionFamilyV3::Graph,
-        ),
-        (
-            "examples/explain/why_no_result.qglang",
-            "presentation",
-            ExecutionFamilyV3::Presentation,
-        ),
-        (
-            "examples/show/capabilities.qglang",
-            "presentation",
-            ExecutionFamilyV3::Presentation,
-        ),
-        (
-            "examples/describe/rule_detail.qglang",
-            "presentation",
-            ExecutionFamilyV3::Presentation,
-        ),
-        (
-            "examples/sample/retrieval.qglang",
-            "presentation",
-            ExecutionFamilyV3::Presentation,
-        ),
-        (
-            "examples/compare/semantic_delta.qglang",
-            "presentation",
-            ExecutionFamilyV3::Presentation,
-        ),
-        (
-            "examples/composition/let_with_find.qglang",
-            "composition",
-            ExecutionFamilyV3::Composition,
-        ),
-        (
-            "examples/require_certified/strict_only.qglang",
-            "meta_require_certified",
-            ExecutionFamilyV3::MetaRequireCertified,
-        ),
-    ];
+    let open = OpenAnalysisAuthorityV2::try_standard_v2().expect("open authority");
+
+    let mut covered: Vec<_> = PLANNED_EXAMPLES
+        .iter()
+        .map(|(path, _, _)| *path)
+        .chain(NON_PLAN_EXAMPLES.iter().map(|(path, _)| *path))
+        .chain([REJECTED_EXAMPLE_PATH])
+        .collect();
+    covered.sort_unstable();
     assert_eq!(
-        examples.len(),
-        10,
-        "the selected shipped acceptance corpus stays populated"
+        covered,
+        shipped_examples::shipped_example_paths(repo),
+        "each shipped source needs exactly one conformance expectation"
     );
-    for (index, (path, expected_kind, expected_family)) in examples.into_iter().enumerate() {
-        let source = std::fs::read_to_string(repo.join(path))
-            .unwrap_or_else(|error| panic!("{path}: read shipped source: {error}"));
-        let document = compile_source_document_v3(
-            SourceIdV2::from_raw(500 + u32::try_from(index).expect("small corpus")),
-            &source,
-            &authority,
-        )
-        .unwrap_or_else(|error| panic!("{path}: closed frontend rejected: {error:?}"));
+
+    for (index, (path, expected_kind, expected_family)) in PLANNED_EXAMPLES.into_iter().enumerate()
+    {
+        let source_id = SourceIdV2::from_raw(500 + u32::try_from(index).expect("small corpus"));
+        let source = check_shipped_open_frontend(&repo.join(path), source_id, &open);
+        let document = compile_source_document_v3(source_id, &source, &authority)
+            .unwrap_or_else(|error| panic!("{path}: closed frontend rejected: {error:?}"));
         assert_eq!(document.items().len(), 1, "{path}: one authored item");
         let Some(CompiledItemV2::Planned(planned)) = document.items().first() else {
             panic!("{path}: expected one planned item");
@@ -585,42 +614,12 @@ fn selected_shipped_examples_compile_with_pinned_frontend_families() {
             "{path}: V3 family"
         );
     }
-}
 
-#[test]
-fn shipped_catalog_declarations_retain_typed_nonexecution() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("conformance crate is under crates/");
-    let authority = closed_authority();
-    let examples = [
-        ("examples/view/catalog_users.qglang", "catalog_declaration"),
-        ("examples/rule/shell_exec.qglang", "catalog_declaration"),
-        (
-            "examples/model/embeddings_code.qglang",
-            "catalog_declaration",
-        ),
-        (
-            "examples/pack/security_default.qglang",
-            "catalog_declaration",
-        ),
-        (
-            "examples/profile/strict_review.qglang",
-            "catalog_declaration",
-        ),
-        ("examples/gate/release_gate.qglang", "catalog_declaration"),
-        ("examples/use_pack/secure_pack.qglang", "meta_activation"),
-    ];
-    for (index, (path, expected_reason)) in examples.into_iter().enumerate() {
-        let source = std::fs::read_to_string(repo.join(path))
-            .unwrap_or_else(|error| panic!("{path}: read shipped source: {error}"));
-        let document = compile_source_document_v3(
-            SourceIdV2::from_raw(600 + u32::try_from(index).expect("small corpus")),
-            &source,
-            &authority,
-        )
-        .unwrap_or_else(|error| panic!("{path}: closed frontend rejected: {error:?}"));
+    for (index, (path, expected_reason)) in NON_PLAN_EXAMPLES.into_iter().enumerate() {
+        let source_id = SourceIdV2::from_raw(600 + u32::try_from(index).expect("small corpus"));
+        let source = check_shipped_open_frontend(&repo.join(path), source_id, &open);
+        let document = compile_source_document_v3(source_id, &source, &authority)
+            .unwrap_or_else(|error| panic!("{path}: closed frontend rejected: {error:?}"));
         assert_eq!(document.items().len(), 1, "{path}: one authored item");
         let Some(CompiledItemV2::NoPlan { reason, .. }) = document.items().first() else {
             panic!("{path}: expected typed catalog non-plan");
@@ -628,17 +627,10 @@ fn shipped_catalog_declarations_retain_typed_nonexecution() {
         assert_eq!(reason.code(), expected_reason, "{path}");
         assert!(document.execution().items().is_empty(), "{path}");
     }
-}
 
-#[test]
-fn shipped_export_without_authored_profile_rejects_closed_compilation() {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("conformance crate is under crates/");
-    let source = std::fs::read_to_string(repo.join("examples/export/sarif.qglang"))
-        .expect("shipped export source");
-    let error = compile_source_document_v3(SourceIdV2::from_raw(700), &source, &closed_authority())
+    let source_id = SourceIdV2::from_raw(700);
+    let source = check_shipped_open_frontend(&repo.join(REJECTED_EXAMPLE_PATH), source_id, &open);
+    let error = compile_source_document_v3(source_id, &source, &authority)
         .expect_err("the shipped export names a profile absent from this document");
     let quanta_gqlang_v2_frontend_contract::FrontendTransactionErrorV2::Document(failure) = error
     else {
@@ -648,9 +640,32 @@ fn shipped_export_without_authored_profile_rejects_closed_compilation() {
         panic!("export must have one primary profile diagnostic");
     };
     assert_eq!(diagnostic.code(), "modules.unknown_catalog_reference");
-    assert_eq!(diagnostic.primary().source_id, SourceIdV2::from_raw(700));
+    assert_eq!(diagnostic.primary().source_id, source_id);
     assert_eq!(diagnostic.primary().span.start, 51);
     assert_eq!(diagnostic.primary().span.end, 57);
+}
+
+fn check_shipped_open_frontend(
+    path: &std::path::Path,
+    source_id: SourceIdV2,
+    open: &OpenAnalysisAuthorityV2,
+) -> String {
+    let source = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("{path:?}: read shipped source: {error}"));
+    let formatted = format_source_document_v2(source_id, &source, open.budget())
+        .unwrap_or_else(|error| panic!("{path:?}: bounded format failed: {error:?}"));
+    assert!(
+        !formatted.trim().is_empty(),
+        "{path:?}: empty formatted source"
+    );
+    let analysis = analyze_source_document_v2(source_id, &source, open)
+        .unwrap_or_else(|error| panic!("{path:?}: open analysis failed: {error:?}"));
+    assert_eq!(analysis.status(), AnalysisStatusV2::Incomplete, "{path:?}");
+    assert!(
+        matches!(analysis.items(), [AnalysisItemV2::BlockedByDiagnostics(_)]),
+        "{path:?}: open analysis must retain exactly one blocked item"
+    );
+    source
 }
 
 fn assert_disposition(spec: RootFamilySpecV2, item: &CompiledItemV2) {

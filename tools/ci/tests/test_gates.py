@@ -724,7 +724,7 @@ class LocalGateTest(unittest.TestCase):
             ("typos", "--version"): lock["typos"],
             ("cargo-deny", "--version"): lock["deny"],
             ("cargo-public-api", "--version"): lock["public_api"],
-            ("semgrep", "--version"): lock["semgrep"],
+            ("semgrep", "--version", "--disable-version-check"): lock["semgrep"],
         }
         first_four = set(list(commands)[:4])
         barrier = threading.Barrier(4, timeout=5)

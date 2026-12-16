@@ -1385,44 +1385,6 @@ fn lock_source_length_mismatch_has_checked_source_span() {
 }
 
 #[test]
-fn noncanonical_lock_order_points_at_first_out_of_order_line() {
-    let zeros = "0".repeat(64);
-    let first_line = format!("b 1.0.0 {zeros}\n");
-    let lock = format!("{first_line}a 1.0.0 {zeros}\n");
-    let error = finish_pack_inputs(Some(&lock), |sources| {
-        vec![
-            manifest_input(
-                sources,
-                "a",
-                VersionV2::new(1, 0, 0),
-                vec![],
-                vec![],
-                vec![],
-                10,
-            ),
-            manifest_input(
-                sources,
-                "b",
-                VersionV2::new(1, 0, 0),
-                vec![],
-                vec![],
-                vec![],
-                20,
-            ),
-        ]
-    })
-    .unwrap_err();
-    assert_eq!(error.code(), "modules.invalid_lock_syntax");
-    assert_eq!(
-        error.primary().unwrap(),
-        LocatedSpanV2 {
-            source_id: SourceIdV2::from_raw(2),
-            span: SpanV1::new(0, first_line.len() - 1),
-        }
-    );
-}
-
-#[test]
 fn lock_order_all_permutations_preserve_first_mismatch_and_canonical_bytes() {
     // Literal byte ordering, independent of the lock serializer and PackId Ord.
     let canonical = ["A", "a", "a-b", "a.b"];

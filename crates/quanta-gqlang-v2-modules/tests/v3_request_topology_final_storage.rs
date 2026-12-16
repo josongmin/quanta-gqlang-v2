@@ -14,9 +14,10 @@ use quanta_gqlang_v2_modules::{
     CatalogAssetRefInputV2, CurrentModuleSelectionInputV2, DocumentCatalogAssetInputV2,
     DocumentCatalogDependencyInputV2, DocumentCatalogFamilyReferenceInputV3,
     DocumentCatalogFinalInputV3, DocumentCatalogReferenceFamilyV2, DocumentCatalogReferenceInputV2,
-    DocumentCatalogRequestErrorV3, DocumentCatalogValidatorV2, DocumentTopologyRequestErrorV3,
-    ModuleAuthorityBuilderV2, ModuleIdV2, ModuleNodeInputV2, NamespaceKindV2,
-    RequireCertifiedInputV2, VersionV2,
+    DocumentCatalogRequestErrorV3, DocumentCatalogValidatorV2, DocumentReferenceRequestErrorV3,
+    DocumentTopologyRequestErrorV3, LockReferenceInputV2, ModuleAuthorityBuilderV2, ModuleIdV2,
+    ModuleNodeInputV2, NamespaceKindV2, PackActivationInputV2, PackIdV2, RequireCertifiedInputV2,
+    UsePackActivationV2, VersionV2,
 };
 use quanta_gqlang_v2_types::AuthorityBudgetProfileV2;
 
@@ -146,7 +147,11 @@ fn session_witness_rejects_equal_catalog_from_another_validator() {
         live: AtomicU64::new(0),
         limit: AtomicU64::new(u64::MAX),
     });
-    let sink = TestSink(Arc::clone(&ledger));
+    let sink = PeakSink {
+        inner: TestSink(Arc::clone(&ledger)),
+        peak: AtomicU64::new(0),
+        calls: AtomicU64::new(0),
+    };
     let root = FrontendRequestMaterializationRootV3::from_issued_sink_v3(
         case.document_id,
         &case.source,
@@ -190,10 +195,28 @@ fn session_witness_rejects_equal_catalog_from_another_validator() {
     let (mut first_validator, first_declarations, first_topology, first_witness) = issue_topology();
     let (mut second_validator, second_declarations, second_topology, second_witness) =
         issue_topology();
+    let (foreign_validator, foreign_declarations, foreign_topology, foreign_witness) =
+        issue_topology();
     assert!(first_witness.matches_topology_v3(&first_topology));
     assert!(second_witness.matches_topology_v3(&second_topology));
     assert!(!first_witness.matches_topology_v3(&second_topology));
     assert!(!second_witness.matches_topology_v3(&first_topology));
+    let before = sink.calls.load(Ordering::SeqCst);
+    assert!(matches!(
+        first_validator.validate_predeclared_with_request_owner_v3(
+            foreign_topology,
+            case.final_input(),
+            &root,
+            case.document_id,
+            &case.source,
+            &parent,
+        ),
+        Err(DocumentCatalogRequestErrorV3::ForeignTopology)
+    ));
+    assert_eq!(sink.calls.load(Ordering::SeqCst), before);
+    drop(foreign_witness);
+    drop(foreign_declarations);
+    drop(foreign_validator);
     let finish = |validator: &mut DocumentCatalogValidatorV2<'_>, topology| {
         let catalog = validator
             .validate_predeclared_with_request_owner_v3(
@@ -460,7 +483,12 @@ fn topology_cycle_diagnostic_retains_storage() {
 }
 
 #[test]
-fn final_catalog_owned_proof() {
+fn final_catalog_owned_proof_and_translation_budget_boundary() {
+    final_catalog_with_family_reference(true);
+    final_catalog_with_family_reference(false);
+}
+
+fn final_catalog_with_family_reference(fund_translation: bool) {
     let case = TestCase::new();
     let document_id = case.document_id;
     let source = &case.source;
@@ -542,23 +570,145 @@ fn final_catalog_owned_proof() {
             target,
             location: location.clone(),
         });
-    let catalog = final_validator
-        .validate_predeclared_with_request_owner_v3(
-            final_topology,
-            issued_input,
+    if !fund_translation {
+        final_ledger
+            .limit
+            .store(final_ledger.live.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+    let result = final_validator.validate_predeclared_with_request_owner_v3(
+        final_topology,
+        issued_input,
+        &final_root,
+        document_id,
+        source,
+        &final_permit,
+    );
+    if fund_translation {
+        let catalog = result.unwrap();
+        assert_eq!(catalog.asset_count(), 3);
+        assert_eq!(catalog.dependency_count(), 2);
+        drop(final_validator);
+        drop(final_permit);
+        assert!(final_ledger.live.load(Ordering::SeqCst) > 0);
+        drop(catalog);
+    } else {
+        assert!(matches!(
+            result,
+            Err(DocumentCatalogRequestErrorV3::Storage(
+                FrontendStorageRefusalV3::BudgetRejected
+            ))
+        ));
+        final_ledger.limit.store(1_000_000, Ordering::SeqCst);
+        let lookup = final_validator.resolve_reference_if_present_with_request_owner_v3(
+            DocumentCatalogReferenceInputV2 {
+                module_id: None,
+                local_name: "query".to_owned(),
+                expected_kind: NamespaceKindV2::Query,
+                location,
+            },
             &final_root,
             document_id,
             source,
-            &final_permit,
+            &mut final_permit,
+        );
+        assert!(matches!(
+            lookup,
+            Err(DocumentReferenceRequestErrorV3::Phase)
+        ));
+        drop(lookup);
+        drop(final_validator);
+        drop(final_permit);
+    }
+    assert_eq!(final_ledger.live.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn final_catalog_domain_diagnostic_retains_scratch_and_terminalizes_session() {
+    let case = TestCase::new();
+    let ledger = Arc::new(TestLedger {
+        live: AtomicU64::new(0),
+        limit: AtomicU64::new(u64::MAX),
+    });
+    let sink = TestSink(Arc::clone(&ledger));
+    let root = FrontendRequestMaterializationRootV3::from_issued_sink_v3(
+        case.document_id,
+        &case.source,
+        &sink,
+    );
+    let mut permit = root.reserve_v3(case.document_id, &case.source, 1).unwrap();
+    let mut validator = DocumentCatalogValidatorV2::try_new_with_request_owner_v3(
+        case.extended.clone(),
+        &case.parts,
+        &root,
+        case.document_id,
+        &case.source,
+        &mut permit,
+    )
+    .unwrap();
+    let assets = validator
+        .predeclare_assets_with_request_owner_v3(
+            case.assets(),
+            &root,
+            case.document_id,
+            &case.source,
+            &mut permit,
         )
         .unwrap();
-    assert_eq!(catalog.asset_count(), 3);
-    assert_eq!(catalog.dependency_count(), 2);
-    drop(final_validator);
-    drop(final_permit);
-    assert!(final_ledger.live.load(Ordering::SeqCst) > 0);
-    drop(catalog);
-    assert_eq!(final_ledger.live.load(Ordering::SeqCst), 0);
+    let topology = validator
+        .validate_view_topology_with_request_owner_v3(
+            case.edges(),
+            &root,
+            case.document_id,
+            &case.source,
+            &permit,
+        )
+        .unwrap();
+    let mut input = case.final_input();
+    input.activations.push(PackActivationInputV2 {
+        pack_id: PackIdV2::try_new("pack", case.location.clone()).unwrap(),
+        activation: UsePackActivationV2::Session,
+        lock_reference: LockReferenceInputV2 {
+            path: "packs/security.lock".to_owned(),
+            location: case.location.clone(),
+        },
+        location: case.location.clone(),
+    });
+    let error = validator
+        .validate_predeclared_with_request_owner_v3(
+            topology,
+            input,
+            &root,
+            case.document_id,
+            &case.source,
+            &permit,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&error, DocumentCatalogRequestErrorV3::Domain(diagnostic)
+            if diagnostic.reason_code() == "modules.missing_lockfile"
+        )
+    );
+    assert!(matches!(
+        validator.resolve_reference_if_present_with_request_owner_v3(
+            DocumentCatalogReferenceInputV2 {
+                module_id: None,
+                local_name: "first".to_owned(),
+                expected_kind: NamespaceKindV2::View,
+                location: case.location.clone(),
+            },
+            &root,
+            case.document_id,
+            &case.source,
+            &mut permit,
+        ),
+        Err(DocumentReferenceRequestErrorV3::Phase)
+    ));
+    drop(assets);
+    drop(validator);
+    drop(permit);
+    assert!(ledger.live.load(Ordering::SeqCst) > 0);
+    drop(error);
+    assert_eq!(ledger.live.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -718,6 +868,7 @@ struct TestSink(Arc<TestLedger>);
 struct PeakSink {
     inner: TestSink,
     peak: AtomicU64,
+    calls: AtomicU64,
 }
 
 impl FrontendRequestStorageSinkV3 for PeakSink {
@@ -729,6 +880,7 @@ impl FrontendRequestStorageSinkV3 for PeakSink {
             + logical_bytes
             + u64::try_from(std::mem::size_of::<TestCharge>()).unwrap();
         self.peak.fetch_max(requested, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.reserve_v3(logical_bytes)
     }
 
@@ -752,6 +904,7 @@ fn topology_acyclic_and_scc_witness_admit_exact_peak_and_refuse_one_byte_short()
             let sink = PeakSink {
                 inner: TestSink(Arc::clone(&ledger)),
                 peak: AtomicU64::new(0),
+                calls: AtomicU64::new(0),
             };
             let root = FrontendRequestMaterializationRootV3::from_issued_sink_v3(
                 case.document_id,

@@ -21,7 +21,7 @@
 
 use quanta_gqlang_v2_logic::{
     stratify, BodyLiteralV1, BodyPolarityV1, LogicDiagnosticV1, RecursiveProgramV1, RuleDefV1,
-    RuleGraphBudgetDimensionV1, StratificationProofV1,
+    RuleGraphBudgetDimensionV1,
 };
 use quanta_gqlang_v2_sema::test_support::reference_checked_span_v2;
 use quanta_gqlang_v2_sema::{CheckedLocatedSpanV2, DownstreamBudgetReceiptV2, FrontendBudgetV2};
@@ -603,18 +603,23 @@ fn step_budget_exact_limit_admits_and_limit_minus_one_rejects() {
 // worker stack (512 KiB), so any recursive SCC descent over 50k nodes would
 // overflow instead of passing.
 #[test]
-fn fifty_thousand_deep_chain_needs_no_process_stack() {
+fn fifty_thousand_deep_chain_has_bounded_stack_and_exact_budget() {
     const DEPTH: usize = 50_000;
-    let l = checked_locations(2);
+    const EDGES: u32 = 49_999;
+    // A push and emission per node, and a scan and relaxation per edge.
+    const EXACT_STEPS: u32 = 199_998;
+    let l = checked_locations(4);
     let mut rules: Vec<RuleDefV1> = Vec::new();
     for index in 0..DEPTH {
         let head = format!("p{index:06}");
         let body = if index + 1 < DEPTH {
-            vec![positive(&format!("p{:06}", index + 1), &l[1])]
+            let location = if index + 2 == DEPTH { &l[2] } else { &l[1] };
+            vec![positive(&format!("p{:06}", index + 1), location)]
         } else {
             Vec::new()
         };
-        rules.push(rule(&head, body, &l[0]));
+        let location = if index + 1 == DEPTH { &l[3] } else { &l[0] };
+        rules.push(rule(&head, body, location));
     }
     let chain = RecursiveProgramV1::from_rules(rules);
 
@@ -626,18 +631,20 @@ fn fifty_thousand_deep_chain_needs_no_process_stack() {
         50_000,
         "the admitted chain sits exactly on the sealed node limit"
     );
+    let exact = receipt(standard.max_rule_graph_nodes(), EDGES, EXACT_STEPS);
 
     let proof = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .stack_size(512 * 1024)
-            .spawn_scoped(scope, || stratify(&chain, &standard))
+            .spawn_scoped(scope, || stratify(&chain, &exact))
             .expect("small-stack worker thread");
         worker.join().expect("worker thread joins")
     })
-    .expect("the 50k chain admits");
+    .expect("the 50k chain admits at the exact node, edge and step limits");
     assert_eq!(proof.components().len(), DEPTH);
     assert!(proof.recursive().is_empty());
     assert_eq!(proof.stratum_count(), 1);
+    drop(proof);
 
     // exact/+1 on the sealed node dimension: 49_999 rejects at the last vertex.
     let error = stratify(&chain, &receipt(49_999, 200_000, 1_000_000))
@@ -651,37 +658,15 @@ fn fifty_thousand_deep_chain_needs_no_process_stack() {
             assert_eq!(dimension, RuleGraphBudgetDimensionV1::Nodes);
             assert_eq!(limit, 49_999);
             assert_eq!(
-                span, l[0],
+                span, l[3],
                 "the refused last vertex is anchored at its defining rule's checked location"
             );
         }
         other => panic!("expected a node-budget rejection, got {other:?}"),
     }
-}
-
-// The chain's full step charge is 50_000 pushes + 50_000 SCC emissions +
-// 49_999 scan edges + 49_999 relaxation edges = 199_998, so the exact step
-// limit admits and one less rejects at the final relaxation charge.
-#[test]
-fn fifty_thousand_deep_chain_step_charge_is_exact_and_bounded() {
-    const DEPTH: usize = 50_000;
-    let l = checked_locations(2);
-    let mut rules: Vec<RuleDefV1> = Vec::new();
-    for index in 0..DEPTH {
-        let head = format!("p{index:06}");
-        let body = if index + 1 < DEPTH {
-            vec![positive(&format!("p{:06}", index + 1), &l[1])]
-        } else {
-            Vec::new()
-        };
-        rules.push(rule(&head, body, &l[0]));
-    }
-    let chain = RecursiveProgramV1::from_rules(rules);
-
-    let proof: StratificationProofV1 =
-        stratify(&chain, &receipt(50_000, 49_999, 199_998)).expect("the exact step charge admits");
-    let error =
-        stratify(&chain, &receipt(50_000, 49_999, 199_997)).expect_err("one step less rejects");
+    // Exact admission and one-short rejection meet at the final edge charge.
+    let one_short = receipt(standard.max_rule_graph_nodes(), EDGES, EXACT_STEPS - 1);
+    let error = stratify(&chain, &one_short).expect_err("one step less rejects");
     match error {
         LogicDiagnosticV1::RuleGraphBudgetExceeded {
             dimension,
@@ -689,15 +674,14 @@ fn fifty_thousand_deep_chain_step_charge_is_exact_and_bounded() {
             span,
         } => {
             assert_eq!(dimension, RuleGraphBudgetDimensionV1::Steps);
-            assert_eq!(limit, 199_997);
+            assert_eq!(limit, EXACT_STEPS - 1);
             assert_eq!(
-                span, l[1],
+                span, l[2],
                 "the refused final charge is the last relaxation edge"
             );
         }
         other => panic!("expected a step-budget rejection, got {other:?}"),
     }
-    assert_eq!(proof.components().len(), DEPTH);
 }
 
 #[test]

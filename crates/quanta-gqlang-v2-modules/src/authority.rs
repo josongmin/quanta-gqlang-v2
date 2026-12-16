@@ -745,14 +745,7 @@ impl<'a> DocumentCatalogValidatorV2<'a> {
         &mut self,
         input: DocumentCatalogReferenceInputV2,
     ) -> Result<Option<ResolvedDocumentCatalogReferenceV2>, ModuleDiagnosticV2> {
-        if !self.references_are_open() {
-            return Err(self.reject_phase());
-        }
-        let result = self.resolve_reference_inner(input, Vec::new());
-        if result.is_err() {
-            self.phase = DocumentCatalogPhaseV2::Failed;
-        }
-        result
+        self.resolve_reference_if_present(input)
     }
 
     /// Resolve an authored host Predicate through the same catalog session and

@@ -2,13 +2,13 @@
 
 use super::super::{
     check_partition_candidate_shape, collect_partition_candidate_shapes, document_failure,
-    inline_query_for_decl, location, module_failure, reject_nested_aggregate_calls, type_failure,
-    AggregationClassV1, BTreeMap, BindResultV1, Binder, BuiltinRegistryV2, CheckedSyntaxDocumentV2,
-    ClosedFrontendAuthorityV2, DeclarationTypeInputsV2, DeclaredDocumentV2,
-    DocumentCatalogReferenceInputV2, DocumentCatalogValidatorV2, DocumentViewTopologyProofV2,
-    ExpressionTypeKernelV2, ExpressionTypeStateV2, FrontendTransactionErrorV2, HirVisitorV1,
-    InlineViewPlanV2, ModuleImportAdapterV2, NamespaceKindV2, ParamV1, ProgramItemHirV1,
-    QueryTypeInputsV2, RelationPreEvaluationInputV2, ResolvedCallTargetV2, ResolvedCallableInputV2,
+    location, module_failure, reject_nested_aggregate_calls, type_failure, AggregationClassV1,
+    BTreeMap, BindResultV1, Binder, BuiltinRegistryV2, CheckedSyntaxDocumentV2,
+    ClosedFrontendAuthorityV2, DeclarationTypeInputsV2, DocumentCatalogReferenceInputV2,
+    DocumentCatalogValidatorV2, DocumentViewTopologyProofV2, ExpressionTypeKernelV2,
+    ExpressionTypeStateV2, FrontendTransactionErrorV2, HirVisitorV1, InlineViewPlanV2,
+    ModuleImportAdapterV2, NamespaceKindV2, ParamV1, ProgramItemHirV1, QueryTypeInputsV2,
+    RelationPreEvaluationInputV2, ResolvedCallTargetV2, ResolvedCallableInputV2,
     ResolvedPredicateIdV2, ResolvedTargetV1, ResolvedTypeInputEntryV2, ResolvedTypeInputValueV2,
     ResolvedTypeInputsV2, RuleBindingIdV2, RuleCallInputV2, RuleCallableTargetV2,
     RulePredicateInputV2, RuleSymbolInputsV2, RuleTypeBudgetV2, RuleTypeSolverV2,
@@ -25,8 +25,8 @@ pub(super) struct PreparedBodyTypesV2 {
     pub(super) rule_proof: Option<RuleTypeProofV2>,
 }
 
-struct BoundDocumentV2<'hir> {
-    bound: BindResultV1,
+pub(super) struct BoundDocumentV2<'hir> {
+    pub(super) bound: BindResultV1,
     declarations: Vec<&'hir DeclHirV1>,
     rules: Vec<&'hir RuleHirV1>,
 }
@@ -40,16 +40,14 @@ struct ResolvedRulesV2 {
 }
 
 pub(super) fn prepare_document_body_types(
-    declared: &DeclaredDocumentV2,
+    checked: &CheckedSyntaxDocumentV2,
+    binding: BoundDocumentV2<'_>,
     authority: &ClosedFrontendAuthorityV2,
     extended: &quanta_gqlang_v2_hir::ExtendedSourceRegistryViewV2,
-    inline_views: &InlineViewPlanV2,
+    inline_views: &InlineViewPlanV2<'_>,
     topology: &DocumentViewTopologyProofV2,
     validator: &mut DocumentCatalogValidatorV2<'_>,
 ) -> Result<PreparedBodyTypesV2, FrontendTransactionErrorV2> {
-    let checked = declared.checked();
-    validate_item_families(checked)?;
-    let binding = bind_document(checked, authority)?;
     let builtins = BuiltinRegistryV2::try_closed().map_err(type_failure)?;
     let rules =
         resolve_rule_callables(checked, authority, extended, validator, &binding, &builtins)?;
@@ -146,10 +144,11 @@ fn validate_item_families(
     Ok(())
 }
 
-fn bind_document<'hir>(
+pub(super) fn bind_document<'hir>(
     checked: &'hir CheckedSyntaxDocumentV2,
     authority: &ClosedFrontendAuthorityV2,
 ) -> Result<BoundDocumentV2<'hir>, FrontendTransactionErrorV2> {
+    validate_item_families(checked)?;
     let syntax = checked.checked().document();
     let graph = ModuleImportAdapterV2(authority.modules().resolved_graph());
     let mut binder = Binder::new(&graph);
@@ -387,7 +386,7 @@ fn check_document_types(
     checked: &CheckedSyntaxDocumentV2,
     authority: &ClosedFrontendAuthorityV2,
     extended: &quanta_gqlang_v2_hir::ExtendedSourceRegistryViewV2,
-    inline_views: &InlineViewPlanV2,
+    inline_views: &InlineViewPlanV2<'_>,
     topology: &DocumentViewTopologyProofV2,
     binding: &BoundDocumentV2<'_>,
     rules: &ResolvedRulesV2,
@@ -422,8 +421,7 @@ fn check_document_types(
         bound,
         builtins,
         extended,
-        view_source_targets: inline_views,
-        view_relation_roots: inline_views,
+        inline_views,
         owners: BTreeMap::new(),
         entries: Vec::new(),
         rows: Vec::new(),
@@ -431,17 +429,9 @@ fn check_document_types(
         error: None,
     };
     for asset in topology.dependency_first_order() {
-        let Some(declaration) = inline_views.declaration_for(asset) else {
+        let Some(query) = inline_views.query_for(asset) else {
             continue;
         };
-        let query = inline_query_for_decl(syntax, declaration).ok_or_else(|| {
-            document_failure(
-                "sema.document_validation_failed",
-                checked.source_id(),
-                SpanV1::point(0),
-                "topology-selected inline View lost its exact HIR query",
-            )
-        })?;
         query_inputs.visit_query(query);
     }
     for item in &syntax.items {

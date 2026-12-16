@@ -452,7 +452,7 @@ fn activation_lock_reference_must_match_sealed_reference() {
 }
 
 #[test]
-fn duplicate_activation_validates_and_charges_attempted_lock_path_before_dedup() {
+fn duplicate_activation_rejects_invalid_lock_path_before_dedup() {
     let parts = pack_authority(|text| text).unwrap();
     let zeros = "0".repeat(64);
     let lock = format!("secure-pack 1.0.0 {zeros}\n");

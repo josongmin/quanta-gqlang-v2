@@ -6,43 +6,63 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
-import signal
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.process_guard import ProcessTimeoutError, run_bounded  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "target/fuzz-smoke"
 NIGHTLY = "nightly-2026-09-23"
 CARGO_FUZZ = "cargo-fuzz 0.13.1"
+TARGET = "surface_document"
+BUILD_TIMEOUT_S = 600
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--seconds", type=int, default=60)
-    args = parser.parse_args()
-    if not 1 <= args.seconds <= 300:
-        parser.error("seconds must be between 1 and 300")
+def run_phase(
+    phase: str, command: list[str], log: Path, env: dict[str, str], timeout_s: int,
+) -> int:
+    try:
+        with log.open("wb") as output:
+            status = run_bounded(
+                command, cwd=ROOT, env=env, output_file=output, timeout_s=timeout_s,
+            ).returncode
+    except ProcessTimeoutError as error:
+        print(f"fuzz smoke: {phase}: {error}; log: {log}", file=sys.stderr)
+        return 2
+    if status:
+        print(f"fuzz smoke: {phase} exited {status}; log: {log}", file=sys.stderr)
+        with log.open(encoding="utf-8", errors="replace") as output:
+            sys.stderr.writelines(deque(output, maxlen=20))
+    return status
 
-    observed = subprocess.run(
-        ["cargo", f"+{NIGHTLY}", "fuzz", "--version"], cwd=ROOT,
-        capture_output=True, text=True, check=False, timeout=30,
+
+def run_smoke(seconds: int) -> int:
+    env = os.environ.copy()
+    env["CARGO_NET_OFFLINE"] = "true"
+    cargo_fuzz = ["cargo", f"+{NIGHTLY}", "fuzz"]
+    observed = run_bounded(
+        [*cargo_fuzz, "--version"], cwd=ROOT,
+        env=env, capture_output=True, text=True, timeout_s=30,
     )
     if observed.returncode or observed.stdout.strip() != CARGO_FUZZ:
         print(f"fuzz smoke: expected {CARGO_FUZZ} on {NIGHTLY}; got {observed.stdout.strip()!r}",
               file=sys.stderr)
         return 2
 
-    corpus = STATE / "corpus/surface_document"
-    artifacts = STATE / "artifacts/surface_document"
+    corpus = STATE / "corpus" / TARGET
+    artifacts = STATE / "artifacts" / TARGET
     corpus.mkdir(parents=True, exist_ok=True)
     artifacts.mkdir(parents=True, exist_ok=True)
-    tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "fuzz/corpus/surface_document"], cwd=ROOT,
-        timeout=30,
-    ).split(b"\0")
-    seeds = [os.fsdecode(item) for item in tracked if item]
+    tracked = run_bounded(
+        ["git", "ls-files", "-z", "--", f"fuzz/corpus/{TARGET}"], cwd=ROOT,
+        capture_output=True, timeout_s=30,
+    )
+    tracked.check_returncode()
+    seeds = [os.fsdecode(item) for item in tracked.stdout.split(b"\0") if item]
     if not seeds:
         print("fuzz smoke: no tracked seed corpus", file=sys.stderr)
         return 2
@@ -54,36 +74,57 @@ def main() -> int:
         target = corpus / source.name
         shutil.copyfile(source, target)
 
-    log = STATE / "last.log"
-    command = [
-        "cargo", f"+{NIGHTLY}", "fuzz", "run", "surface_document", str(corpus), "--",
-        f"-max_total_time={args.seconds}", "-timeout=5", "-verbosity=0",
-        f"-artifact_prefix={artifacts}/",
-    ]
-    env = os.environ.copy()
-    env["CARGO_NET_OFFLINE"] = "true"
-    with log.open("w", encoding="utf-8") as output:
-        process = subprocess.Popen(
-            command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        try:
-            code = process.wait(timeout=args.seconds + 120)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=10)
-            print(f"fuzz smoke: timed out; log: {log}", file=sys.stderr)
-            return 2
+    host = run_bounded(
+        ["rustc", f"+{NIGHTLY}", "--print", "host-tuple"], cwd=ROOT,
+        env=env, capture_output=True, text=True, timeout_s=30,
+    )
+    host.check_returncode()
+    triple = host.stdout.strip()
+    if not triple or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for char in triple):
+        print(f"fuzz smoke: invalid nightly host tuple {triple!r}", file=sys.stderr)
+        return 2
+    target_dir = ROOT / (env.get("CARGO_TARGET_DIR") or STATE / "build")
+    build_log = STATE / "build.log"
+    code = run_phase(
+        "build",
+        [*cargo_fuzz, "build", TARGET, "--target", triple, "--target-dir", str(target_dir)],
+        build_log, env, BUILD_TIMEOUT_S,
+    )
     if code:
-        for line in log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]:
-            print(line, file=sys.stderr)
+        return code
+    executable = target_dir / triple / "release" / TARGET
+    if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
+        print(f"fuzz smoke: build did not produce an executable at {executable}; log: {build_log}",
+              file=sys.stderr)
+        return 2
+
+    # Preserve the pinned cargo-fuzz address-sanitizer option when running its
+    # instrumented binary directly. Only the campaign consumes the run budget.
+    asan = env.get("ASAN_OPTIONS")
+    env["ASAN_OPTIONS"] = f"{asan}:detect_odr_violation=0" if asan else "detect_odr_violation=0"
+    log = STATE / "last.log"
+    code = run_phase(
+        "campaign",
+        [str(executable), str(corpus), f"-max_total_time={seconds}", "-timeout=5",
+         "-verbosity=0", f"-artifact_prefix={artifacts}/"],
+        log, env, seconds + 120,
+    )
     print(f"fuzz smoke: exit {code}; corpus files: {len(list(corpus.iterdir()))}; "
           f"log: {log}; artifacts: {artifacts}")
     return code
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seconds", type=int, default=60)
+    args = parser.parse_args()
+    if not 1 <= args.seconds <= 300:
+        parser.error("seconds must be between 1 and 300")
+    try:
+        return run_smoke(args.seconds)
+    except (OSError, ProcessTimeoutError, subprocess.CalledProcessError) as error:
+        print(f"fuzz smoke: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
