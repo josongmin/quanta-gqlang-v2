@@ -14,9 +14,8 @@ use crate::catalog::{
     DocumentCatalogAuthorityV2, DocumentCatalogFinalInputV2, DocumentCatalogInputV2,
     DocumentCatalogReferenceInputV2, DocumentCatalogReferenceOriginV2,
     DocumentPredeclareRequestErrorV3, DocumentViewTopologyProofV2, DocumentViewTopologyStateV2,
-    ExternalCatalogAssetInputV2, ExternalCatalogPayloadV2, ExternalCatalogV2,
-    PrecheckedExternalCatalogAssetV2, PredeclaredDocumentAssetV2, PredeclaredDocumentAssetsV2,
-    ResolvedDocumentCatalogReferenceV2,
+    ExternalCatalogAssetInputV2, ExternalCatalogV2, PrecheckedExternalCatalogAssetV2,
+    PredeclaredDocumentAssetV2, PredeclaredDocumentAssetsV2, ResolvedDocumentCatalogReferenceV2,
 };
 use crate::extension::{
     ComposedModelV2, ModelPackInputV2, ModelPackV2, ModelSchemaInputV2, ModelSchemaV2,
