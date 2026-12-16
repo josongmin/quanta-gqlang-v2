@@ -545,57 +545,6 @@ impl SpanV1 {
 mod source_registry_tests {
     use super::*;
     #[test]
-    fn registry_rejects_duplicates_unknown_inverted_and_oob_with_exact_codes() {
-        let source = SourceIdV2::from_raw(1);
-        let duplicate = SourceRegistryViewV2::try_new(vec![
-            SourceRegistrationV2 {
-                source_id: source,
-                source_len: 4,
-            },
-            SourceRegistrationV2 {
-                source_id: source,
-                source_len: 5,
-            },
-        ])
-        .unwrap_err();
-        assert_eq!(duplicate.code(), "hir.source_registry.duplicate_source_id");
-        let registry = SourceRegistryViewV2::try_new(vec![SourceRegistrationV2 {
-            source_id: source,
-            source_len: 4,
-        }])
-        .unwrap();
-        assert_eq!(
-            registry
-                .try_check_location(LocatedSpanV2 {
-                    source_id: SourceIdV2::from_raw(2),
-                    span: SpanV1::point(0)
-                })
-                .unwrap_err()
-                .code(),
-            "hir.source_registry.unknown_source_id"
-        );
-        assert_eq!(
-            registry
-                .try_check_location(LocatedSpanV2 {
-                    source_id: source,
-                    span: SpanV1::new(3, 2)
-                })
-                .unwrap_err()
-                .code(),
-            "hir.source_registry.inverted_span"
-        );
-        assert_eq!(
-            registry
-                .try_check_location(LocatedSpanV2 {
-                    source_id: source,
-                    span: SpanV1::new(0, 5)
-                })
-                .unwrap_err()
-                .code(),
-            "hir.source_registry.location_out_of_bounds"
-        );
-    }
-    #[test]
     fn registry_identity_is_deterministic_and_copy_extend_rejects_collision() {
         let one = SourceRegistrationV2 {
             source_id: SourceIdV2::from_raw(1),

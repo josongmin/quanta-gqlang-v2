@@ -317,13 +317,6 @@ fn string_escape_renders_exactly() {
     );
 }
 
-/// The last-resort `format_compose_fallback` renders `<symbol> <operands>` for
-/// an unrecognized compose tag. The v3 grammar never mints such a tag, but
-/// `format_item` is public and total, so we build one directly through the HIR
-/// builder. Kills format.rs:192 (`format_compose_fallback` -> `"xyzzy"` and
-/// -> `String::new()`).
-/// An optional reference clause renders only when present, with the exact key.
-/// Kills format.rs:414 (`push_ref_opt` -> `()`), which would drop the clause.
 #[test]
 fn optional_ref_clause_is_emitted() {
     // CHECK renders `| scope=...` via push_ref_opt when scope is present.

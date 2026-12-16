@@ -71,16 +71,6 @@ fn find_taint_parses_to_graph_query() {
     assert_eq!(gq.endpoints.source.as_ref().unwrap().span.end, 20);
 }
 
-#[test]
-fn find_reachability_subkind_parses() {
-    let item = program("find reachability a.b -> c.d");
-    let gq = match item {
-        ProgramItemHirV1::GraphQuery(g) => g,
-        other => panic!("expected GraphQuery, got {other:?}"),
-    };
-    assert_eq!(gq.kind, GraphQueryKindV1::Reachability);
-}
-
 /// Every admitted FIND subkind keyword lowers to its EXACT `GraphQueryKindV1`.
 ///
 /// The parser owns the keyword→kind mapping; the format rails are
