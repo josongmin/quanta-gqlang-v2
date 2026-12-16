@@ -7,18 +7,16 @@ use super::{
     project_relation_root, AlgebraSessionV2, AnalysisDocumentV2, AnalysisItemV2, BTreeSet,
     CatalogDeclarationKindV2, CheckContractV2, CheckedCompositionPlanInputV2, CompiledItemV2,
     CompiledRuleProgramV2, CompositionBodyPlanInputV2, CompositionRelationalBodyPlanInputV2,
-    DocumentAssemblyCodeV2, ExecutionCheckV3, ExecutionClosureFailureV3,
-    ExecutionCompositionBodyProjectionV3, ExecutionCompositionProducerProjectionV3,
-    ExecutionCompositionProjectionFailureV3, ExecutionCompositionV3, ExecutionFamilyV3,
-    ExecutionGraphQueryV3, ExecutionPresentationKindV3, ExecutionProjectionV3, ExecutionRelationV3,
-    FrontendFailureV2, FrontendTransactionErrorV2, GraphQueryContractV2, LocatedSpanV2,
-    NoPlanReasonV2, PlanOutcomeV2, PlannedItemV2, PlanningDiagnosticV1, PlanningSessionV2,
-    PresentationContractV2, ResolvedCatalogItemV2, ResolvedCatalogPayloadV2, ResolvedCheckV2,
-    ResolvedCompositionBodyV2, ResolvedCompositionProducerV2, ResolvedCompositionV2,
-    ResolvedMetaKindV2, RuleProgramContractV2, RuleProgramMemberV2, SemanticDocumentV2,
-    SemanticItemIdV2, SemanticItemV2, SemanticPlanInputV2, SemanticPlanV2, SourceIdV2, SpanV1,
+    DocumentAssemblyCodeV2, ExecutionClosureFailureV3, ExecutionCompositionBodyProjectionV3,
+    ExecutionCompositionProducerProjectionV3, ExecutionCompositionProjectionFailureV3,
+    ExecutionProjectionV3, FrontendFailureV2, FrontendTransactionErrorV2, GraphQueryContractV2,
+    LocatedSpanV2, NoPlanReasonV2, PlanOutcomeV2, PlannedExecutionPayloadV3, PlannedItemV2,
+    PlanningDiagnosticV1, PlanningSessionV2, PresentationContractV2, ResolvedCatalogItemV2,
+    ResolvedCatalogPayloadV2, ResolvedCheckV2, ResolvedCompositionBodyV2,
+    ResolvedCompositionProducerV2, ResolvedCompositionV2, ResolvedMetaKindV2,
+    RuleProgramContractV2, RuleProgramMemberV2, SemanticDocumentV2, SemanticItemIdV2,
+    SemanticItemV2, SemanticPlanInputV2, SemanticPlanV2, SourceIdV2, SpanV1,
 };
-use std::collections::BTreeMap;
 
 /// The completed run of every applicable stage over one sealed document.
 pub(super) struct DocumentRunV2 {
@@ -27,29 +25,11 @@ pub(super) struct DocumentRunV2 {
     pub(super) rule_blocked: Option<FrontendFailureV2>,
 }
 
-type CompiledPartsV2 = (
-    Vec<CompiledItemV2>,
-    Option<CompiledRuleProgramV2>,
-    ExecutionProjectionV3,
-);
-
-/// Boxed planned payload: the plan plus its two execution projections dwarf the
-/// other outcomes, so the box keeps every `ItemRunV2` variant pointer-sized.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PlannedRunV2 {
-    pub(super) planned: Box<PlannedItemV2>,
-    pub(super) relation: Option<ExecutionRelationV3>,
-    pub(super) graph: Option<ExecutionGraphQueryV3>,
-    pub(super) check: Option<ExecutionCheckV3>,
-    pub(super) presentation: Option<ExecutionPresentationKindV3>,
-    pub(super) composition: Option<ExecutionCompositionV3>,
-}
-
 /// One item's stage outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ItemRunV2 {
     /// Every applicable stage completed.
-    Planned(Box<PlannedRunV2>),
+    Planned(Box<PlannedItemV2>),
     /// The item is a checked non-plan declaration.
     NoPlan {
         item_id: SemanticItemIdV2,
@@ -64,29 +44,17 @@ pub(super) enum ItemRunV2 {
 
 impl DocumentRunV2 {
     /// The exact compiled item list, failing closed on the first blocked stage.
-    pub(super) fn into_compiled(self) -> Result<CompiledPartsV2, FrontendTransactionErrorV2> {
+    pub(super) fn into_compiled(
+        self,
+    ) -> Result<(Vec<CompiledItemV2>, Option<CompiledRuleProgramV2>), FrontendTransactionErrorV2>
+    {
         if let Some(failure) = self.rule_blocked {
             return Err(FrontendTransactionErrorV2::Document(failure.deduplicated()));
         }
         let mut items = Vec::with_capacity(self.items.len());
-        let mut execution_items = ExecutionProjectionV3::default();
         for item in self.items {
             match item {
-                ItemRunV2::Planned(run) => {
-                    if let Some((family, plan)) = execution_identity(run.planned.as_ref()) {
-                        execution_items.push_planned(
-                            run.planned.item_id(),
-                            family,
-                            run.relation,
-                            run.graph,
-                            run.check,
-                            run.presentation,
-                            run.composition,
-                            plan,
-                        );
-                    }
-                    items.push(CompiledItemV2::Planned(run.planned));
-                }
+                ItemRunV2::Planned(planned) => items.push(CompiledItemV2::Planned(planned)),
                 ItemRunV2::NoPlan { item_id, reason } => {
                     items.push(CompiledItemV2::NoPlan { item_id, reason });
                 }
@@ -95,7 +63,7 @@ impl DocumentRunV2 {
                 }
             }
         }
-        Ok((items, self.rule_program, execution_items))
+        Ok((items, self.rule_program))
     }
 
     /// The exact analysis item list; blocked stages stay explicit.
@@ -104,31 +72,32 @@ impl DocumentRunV2 {
         source_id: SourceIdV2,
         max_diagnostics: u32,
     ) -> Result<AnalysisDocumentV2, FrontendTransactionErrorV2> {
-        // Count canonical diagnostics before a blocked rule-program diagnostic
-        // is cloned onto every authored rule member.
-        let mut diagnostics = self
-            .rule_blocked
-            .as_ref()
-            .map(|failure| failure.diagnostics().iter().collect::<Vec<_>>())
-            .unwrap_or_default();
+        // Collect the program failure once at its first member in authored order.
+        // Projecting it onto each member must not multiply output diagnostics.
+        let mut diagnostics = Vec::new();
+        let mut unreported_rule = self.rule_blocked.as_ref();
         for item in &self.items {
-            if let ItemRunV2::Blocked { failure, .. } = item {
+            let failure = match item {
+                ItemRunV2::Planned(planned) if planned.rule_member().is_some() => {
+                    unreported_rule.take()
+                }
+                ItemRunV2::Blocked { failure, .. } => Some(failure),
+                ItemRunV2::Planned(_) | ItemRunV2::NoPlan { .. } => None,
+            };
+            if let Some(failure) = failure {
                 diagnostics.extend(failure.diagnostics());
             }
         }
-        enforce_diagnostic_limit(
-            source_id,
-            canonicalize_diagnostics(diagnostics).len(),
-            max_diagnostics,
-        )?;
+        let diagnostics = canonicalize_diagnostics(diagnostics);
+        enforce_diagnostic_limit(source_id, diagnostics.len(), max_diagnostics)?;
+        let diagnostics = diagnostics.into_iter().cloned().collect();
         let rule_blocked = self.rule_blocked;
         let mut order = Vec::with_capacity(self.items.len());
         let items = self
             .items
             .into_iter()
             .map(|item| match item {
-                ItemRunV2::Planned(run) => {
-                    let planned = run.planned;
+                ItemRunV2::Planned(planned) => {
                     if let PlannedItemV2::RuleMember(member) = planned.as_ref() {
                         order.push(member.member_item_id());
                         match &rule_blocked {
@@ -156,6 +125,7 @@ impl DocumentRunV2 {
             source_id,
             order: order.into_boxed_slice(),
             items: items.into_boxed_slice(),
+            diagnostics,
             rule_program: self.rule_program,
             unresolved: Box::new([]),
         })
@@ -169,6 +139,7 @@ impl DocumentRunV2 {
 /// compile path fails closed on the same collection.
 pub(super) fn run_document(
     document: &SemanticDocumentV2,
+    mut execution: Option<&mut ExecutionProjectionV3>,
 ) -> Result<DocumentRunV2, FrontendTransactionErrorV2> {
     let membership = DocumentMembershipV2::of(document)?;
     let rule_members = membership.rule_member_ids();
@@ -194,9 +165,19 @@ pub(super) fn run_document(
     let mut blocked_stage = false;
     for id in membership.order() {
         let location = membership.location(*id);
-        match run_item(document, &membership, &mut algebra, &mut planning, *id) {
-            Ok(ItemRunV2::Planned(run)) => {
-                if matches!(run.planned.as_ref(), PlannedItemV2::RuleMember(_)) {
+        let output = execution
+            .as_deref_mut()
+            .filter(|_| !blocked_stage && rule_blocked.is_none());
+        match run_item(
+            document,
+            &membership,
+            &mut algebra,
+            &mut planning,
+            *id,
+            output,
+        ) {
+            Ok(ItemRunV2::Planned(planned)) => {
+                if matches!(planned.as_ref(), PlannedItemV2::RuleMember(_)) {
                     record_produced_identity(
                         &mut produced_member,
                         *id,
@@ -211,7 +192,7 @@ pub(super) fn run_document(
                         "one authored identity produced two results",
                     )?;
                 }
-                items.push(ItemRunV2::Planned(run));
+                items.push(ItemRunV2::Planned(planned));
             }
             Ok(ItemRunV2::NoPlan { item_id, reason }) => {
                 record_produced_identity(
@@ -351,6 +332,7 @@ fn run_item(
     algebra: &mut AlgebraSessionV2<'_>,
     planning: &mut PlanningSessionV2<'_>,
     id: SemanticItemIdV2,
+    output: Option<&mut ExecutionProjectionV3>,
 ) -> Result<ItemRunV2, FrontendTransactionErrorV2> {
     let Some(item) = membership.item(id) else {
         return Err(assembly(
@@ -359,7 +341,7 @@ fn run_item(
             "an authored item has no produced semantic result",
         ));
     };
-    match item {
+    let (planned, payload) = match item {
         SemanticItemV2::Command(command) => {
             let plan = planning_plan(
                 document,
@@ -367,7 +349,10 @@ fn run_item(
                 id,
                 &SemanticPlanInputV2::Command(command.clone()),
             )?;
-            Ok(planned_run(PlannedItemV2::Command { item_id: id, plan }))
+            (
+                PlannedItemV2::Command { item_id: id, plan },
+                PlannedExecutionPayloadV3::Command,
+            )
         }
         SemanticItemV2::Relation(_) => {
             let lowered = algebra
@@ -381,14 +366,10 @@ fn run_item(
                 id,
                 &SemanticPlanInputV2::Relational(Box::new(lowered)),
             )?;
-            Ok(ItemRunV2::Planned(Box::new(PlannedRunV2 {
-                planned: Box::new(PlannedItemV2::Relation { item_id: id, plan }),
-                relation: Some(relation),
-                graph: None,
-                check: None,
-                presentation: None,
-                composition: None,
-            })))
+            (
+                PlannedItemV2::Relation { item_id: id, plan },
+                PlannedExecutionPayloadV3::Relation(relation),
+            )
         }
         SemanticItemV2::Graph(graph) => {
             let contract = GraphQueryContractV2::from_resolved(graph)
@@ -399,14 +380,10 @@ fn run_item(
                 id,
                 &SemanticPlanInputV2::Graph(contract.clone()),
             )?;
-            Ok(ItemRunV2::Planned(Box::new(PlannedRunV2 {
-                planned: Box::new(PlannedItemV2::Graph { item_id: id, plan }),
-                relation: None,
-                graph: Some(project_graph_query(&contract)),
-                check: None,
-                presentation: None,
-                composition: None,
-            })))
+            (
+                PlannedItemV2::Graph { item_id: id, plan },
+                PlannedExecutionPayloadV3::Graph(project_graph_query(&contract)),
+            )
         }
         SemanticItemV2::Check(check) => {
             let contract = check_contract(check)?;
@@ -416,14 +393,10 @@ fn run_item(
                 id,
                 &SemanticPlanInputV2::Check(contract.clone()),
             )?;
-            Ok(ItemRunV2::Planned(Box::new(PlannedRunV2 {
-                planned: Box::new(PlannedItemV2::Check { item_id: id, plan }),
-                relation: None,
-                graph: None,
-                check: Some(project_check(&contract)),
-                presentation: None,
-                composition: None,
-            })))
+            (
+                PlannedItemV2::Check { item_id: id, plan },
+                PlannedExecutionPayloadV3::Check(project_check(&contract)),
+            )
         }
         SemanticItemV2::Presentation(presentation) => {
             let contract = PresentationContractV2::from_resolved(presentation)
@@ -434,14 +407,10 @@ fn run_item(
                 id,
                 &SemanticPlanInputV2::Presentation(contract.clone()),
             )?;
-            Ok(ItemRunV2::Planned(Box::new(PlannedRunV2 {
-                planned: Box::new(PlannedItemV2::Presentation { item_id: id, plan }),
-                relation: None,
-                graph: None,
-                check: None,
-                presentation: Some(project_presentation(&contract)),
-                composition: None,
-            })))
+            (
+                PlannedItemV2::Presentation { item_id: id, plan },
+                PlannedExecutionPayloadV3::Presentation(project_presentation(&contract)),
+            )
         }
         SemanticItemV2::Composition(composition) => {
             let mut producer_projections = Vec::with_capacity(composition.bindings().len());
@@ -481,14 +450,10 @@ fn run_item(
             )?;
             let execution = project_composition(composition, producer_projections, body_projection)
                 .map_err(|failure| composition_projection_error(document, id, failure))?;
-            Ok(ItemRunV2::Planned(Box::new(PlannedRunV2 {
-                planned: Box::new(PlannedItemV2::Composition { item_id: id, plan }),
-                relation: None,
-                graph: None,
-                check: None,
-                presentation: None,
-                composition: Some(execution),
-            })))
+            (
+                PlannedItemV2::Composition { item_id: id, plan },
+                PlannedExecutionPayloadV3::Composition(execution),
+            )
         }
         SemanticItemV2::Meta(meta) => match meta.kind() {
             ResolvedMetaKindV2::RequireCertified => {
@@ -498,44 +463,65 @@ fn run_item(
                     id,
                     &SemanticPlanInputV2::MetaRequireCertified(meta.clone()),
                 )?;
-                Ok(planned_run(PlannedItemV2::MetaRequireCertified {
-                    item_id: id,
-                    plan,
-                }))
+                (
+                    PlannedItemV2::MetaRequireCertified { item_id: id, plan },
+                    PlannedExecutionPayloadV3::MetaRequireCertified,
+                )
             }
-            ResolvedMetaKindV2::UsePack { .. } => Ok(ItemRunV2::NoPlan {
-                item_id: id,
-                reason: NoPlanReasonV2::MetaActivation,
-            }),
+            ResolvedMetaKindV2::UsePack { .. } => {
+                return Ok(ItemRunV2::NoPlan {
+                    item_id: id,
+                    reason: NoPlanReasonV2::MetaActivation,
+                });
+            }
         },
-        SemanticItemV2::Rule(_) => match membership.rule_program_id() {
-            Some(program_id) => Ok(planned_run(PlannedItemV2::RuleMember(
+        SemanticItemV2::Rule(_) => {
+            let program_id = membership.rule_program_id().ok_or_else(|| {
+                assembly(
+                    membership.location(id),
+                    DocumentAssemblyCodeV2::RuleMembershipMismatch,
+                    "a source rule has no document rule program",
+                )
+            })?;
+            return Ok(ItemRunV2::Planned(Box::new(PlannedItemV2::RuleMember(
                 RuleProgramMemberV2::new(program_id, id),
-            ))),
-            None => Err(assembly(
-                membership.location(id),
-                DocumentAssemblyCodeV2::RuleMembershipMismatch,
-                "a source rule has no document rule program",
-            )),
-        },
+            ))));
+        }
         SemanticItemV2::Catalog(catalog) => {
             if let Some(view) = catalog.inline_view() {
                 algebra
                     .lower_nested_relation(id, view.root())
                     .map_err(|error| algebra_error(document, id, &error))?;
             }
-            Ok(ItemRunV2::NoPlan {
+            return Ok(ItemRunV2::NoPlan {
                 item_id: id,
                 reason: NoPlanReasonV2::CatalogDeclaration {
                     kind: catalog_declaration_kind(catalog),
                 },
-            })
+            });
         }
-        SemanticItemV2::Declaration(_) => Ok(ItemRunV2::NoPlan {
-            item_id: id,
-            reason: NoPlanReasonV2::ValueDeclaration,
-        }),
-    }
+        SemanticItemV2::Declaration(_) => {
+            return Ok(ItemRunV2::NoPlan {
+                item_id: id,
+                reason: NoPlanReasonV2::ValueDeclaration,
+            });
+        }
+    };
+    let plan = planned.plan().ok_or_else(|| {
+        assembly(
+            membership.location(id),
+            DocumentAssemblyCodeV2::PlanOutcomeMismatch,
+            "a plan-required item has no semantic plan",
+        )
+    })?;
+    payload.admit(output, id, plan).map_err(|reason| {
+        assembly(
+            membership.location(id),
+            DocumentAssemblyCodeV2::PlanOutcomeMismatch,
+            reason,
+        )
+    })?;
+    Ok(ItemRunV2::Planned(Box::new(planned)))
 }
 
 /// Build and plan the one document-wide rule program.
@@ -639,32 +625,6 @@ fn composition_body_input(
             ),
             ExecutionCompositionBodyProjectionV3::Explain,
         )),
-    }
-}
-
-fn planned_run(planned: PlannedItemV2) -> ItemRunV2 {
-    ItemRunV2::Planned(Box::new(PlannedRunV2 {
-        planned: Box::new(planned),
-        relation: None,
-        graph: None,
-        check: None,
-        presentation: None,
-        composition: None,
-    }))
-}
-
-fn execution_identity(planned: &PlannedItemV2) -> Option<(ExecutionFamilyV3, &SemanticPlanV2)> {
-    match planned {
-        PlannedItemV2::Command { plan, .. } => Some((ExecutionFamilyV3::Command, plan)),
-        PlannedItemV2::Relation { plan, .. } => Some((ExecutionFamilyV3::Relation, plan)),
-        PlannedItemV2::Graph { plan, .. } => Some((ExecutionFamilyV3::Graph, plan)),
-        PlannedItemV2::Check { plan, .. } => Some((ExecutionFamilyV3::Check, plan)),
-        PlannedItemV2::Presentation { plan, .. } => Some((ExecutionFamilyV3::Presentation, plan)),
-        PlannedItemV2::Composition { plan, .. } => Some((ExecutionFamilyV3::Composition, plan)),
-        PlannedItemV2::MetaRequireCertified { plan, .. } => {
-            Some((ExecutionFamilyV3::MetaRequireCertified, plan))
-        }
-        PlannedItemV2::RuleMember(_) => None,
     }
 }
 
@@ -833,15 +793,13 @@ pub(super) fn item_location_of(
 
 /// The authored membership of one sealed document, verified exactly once.
 pub(super) struct DocumentMembershipV2<'a> {
-    items: BTreeMap<SemanticItemIdV2, &'a SemanticItemV2>,
-    order: Vec<SemanticItemIdV2>,
+    document: &'a SemanticDocumentV2,
     rule_program_id: Option<SemanticItemIdV2>,
 }
 
 impl<'a> DocumentMembershipV2<'a> {
     /// Verify duplicate, missing, extra, foreign, and wrong-kind membership.
     pub(super) fn of(document: &'a SemanticDocumentV2) -> Result<Self, FrontendTransactionErrorV2> {
-        let mut items: BTreeMap<SemanticItemIdV2, &'a SemanticItemV2> = BTreeMap::new();
         for (key, item) in document.items() {
             if key.source_id() != document.source_id() || item.item_id() != *key {
                 return Err(assembly(
@@ -850,15 +808,7 @@ impl<'a> DocumentMembershipV2<'a> {
                     "a produced item is registered under a foreign or mismatched identity",
                 ));
             }
-            if items.insert(*key, item).is_some() {
-                return Err(assembly(
-                    item_location(item).unwrap_or_else(|| zero_location(document.source_id())),
-                    DocumentAssemblyCodeV2::DuplicateItemResult,
-                    "a produced item identity was registered twice",
-                ));
-            }
         }
-        let mut order = Vec::with_capacity(document.order().len());
         let mut seen = BTreeSet::new();
         for id in document.order() {
             if id.source_id() != document.source_id() {
@@ -870,54 +820,50 @@ impl<'a> DocumentMembershipV2<'a> {
             }
             if !seen.insert(*id) {
                 return Err(assembly(
-                    items
-                        .get(id)
-                        .and_then(|item| item_location(item))
+                    document
+                        .item(*id)
+                        .and_then(item_location)
                         .unwrap_or_else(|| zero_location(document.source_id())),
                     DocumentAssemblyCodeV2::DuplicateItemResult,
                     "the authored order names one item twice",
                 ));
             }
-            if !items.contains_key(id) {
+            if document.item(*id).is_none() {
                 return Err(assembly(
                     zero_location(document.source_id()),
                     DocumentAssemblyCodeV2::MissingItemResult,
                     "an authored item has no produced semantic result",
                 ));
             }
-            order.push(*id);
         }
-        if let Some(extra) = items.keys().find(|id| !seen.contains(id)) {
-            let location = items
-                .get(extra)
-                .and_then(|item| item_location(item))
-                .unwrap_or_else(|| zero_location(document.source_id()));
+        if let Some((_, extra)) = document.items().find(|(id, _)| !seen.contains(id)) {
+            let location =
+                item_location(extra).unwrap_or_else(|| zero_location(document.source_id()));
             return Err(assembly(
                 location,
                 DocumentAssemblyCodeV2::ExtraItemResult,
                 "a produced semantic item was not authored in document order",
             ));
         }
-        let rule_program_id = order.iter().copied().find(|id| {
-            items
-                .get(id)
+        let rule_program_id = document.order().iter().copied().find(|id| {
+            document
+                .item(*id)
                 .is_some_and(|item| matches!(item, SemanticItemV2::Rule(_)))
         });
         Ok(Self {
-            items,
-            order,
+            document,
             rule_program_id,
         })
     }
 
     /// Authored source order.
     fn order(&self) -> &[SemanticItemIdV2] {
-        &self.order
+        self.document.order()
     }
 
     /// Exact authored item by identity, present for every verified order id.
     fn item(&self, id: SemanticItemIdV2) -> Option<&'a SemanticItemV2> {
-        self.items.get(&id).copied()
+        self.document.item(id)
     }
 
     /// A located anchor for one authored identity.
@@ -934,7 +880,7 @@ impl<'a> DocumentMembershipV2<'a> {
 
     /// Authored rule identities in source order.
     pub(super) fn rule_member_ids(&self) -> Vec<SemanticItemIdV2> {
-        self.order
+        self.order()
             .iter()
             .copied()
             .filter(|id| {
@@ -946,7 +892,7 @@ impl<'a> DocumentMembershipV2<'a> {
 
     /// Identities that must carry one semantic plan.
     fn plan_required_ids(&self) -> BTreeSet<SemanticItemIdV2> {
-        self.order
+        self.order()
             .iter()
             .copied()
             .filter(|id| {
@@ -971,7 +917,7 @@ impl<'a> DocumentMembershipV2<'a> {
 
     /// Identities that must carry one checked non-plan reason.
     fn no_plan_ids(&self) -> BTreeSet<SemanticItemIdV2> {
-        self.order
+        self.order()
             .iter()
             .copied()
             .filter(|id| {

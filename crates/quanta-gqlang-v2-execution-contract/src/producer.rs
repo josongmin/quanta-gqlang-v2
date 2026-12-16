@@ -20,7 +20,9 @@ use crate::{
     ExecutionGraphQueryV3, ExecutionItemV3, ExecutionPresentationKindV3, ExecutionRelationV3,
     SemanticItemIdV2, SourceIdV2,
 };
-use quanta_gqlang_v2_planning::{AdmittedScalarPlanV3, AdmittedSourcePlanV3, SemanticPlanV2};
+use quanta_gqlang_v2_planning::{
+    AdmittedScalarPlanV3, AdmittedSourcePlanV3, PlanPolicyV2, SemanticPlanV2,
+};
 use quanta_gqlang_v2_sema::{ResolvedPresentationV2, ScalarSourceProjectReadV3};
 
 /// Move-only, producer-owned buffer. Its layout is the original item Vec;
@@ -30,34 +32,85 @@ pub struct ExecutionProjectionV3 {
     items: Vec<ExecutionItemV3>,
 }
 
+/// Exactly one payload for a plan-required item emitted by the ordinary pipeline.
+pub enum PlannedExecutionPayloadV3 {
+    Command,
+    Relation(ExecutionRelationV3),
+    Graph(ExecutionGraphQueryV3),
+    Check(ExecutionCheckV3),
+    Presentation(ExecutionPresentationKindV3),
+    Composition(ExecutionCompositionV3),
+    MetaRequireCertified,
+}
+
+impl PlannedExecutionPayloadV3 {
+    /// Check the plan even for callers that only return analysis or a V2 result.
+    pub fn admit(
+        self,
+        output: Option<&mut ExecutionProjectionV3>,
+        item_id: SemanticItemIdV2,
+        plan: &SemanticPlanV2,
+    ) -> Result<(), &'static str> {
+        use ExecutionFamilyV3 as Family;
+        let mut relation = None;
+        let mut graph = None;
+        let mut check = None;
+        let mut presentation = None;
+        let mut composition = None;
+        let family = match (self, plan.policy()) {
+            (Self::Command, PlanPolicyV2::Command(intent)) if intent.item_id() == item_id => {
+                Family::Command
+            }
+            (Self::Relation(value), PlanPolicyV2::Relational { .. })
+                if value.item_id() == item_id =>
+            {
+                relation = Some(value);
+                Family::Relation
+            }
+            (Self::Graph(value), PlanPolicyV2::Graph(policy)) if policy.item_id() == item_id => {
+                graph = Some(value);
+                Family::Graph
+            }
+            (Self::Check(value), PlanPolicyV2::Check(_)) => {
+                check = Some(value);
+                Family::Check
+            }
+            (Self::Presentation(value), PlanPolicyV2::Presentation(_)) => {
+                presentation = Some(value);
+                Family::Presentation
+            }
+            (Self::Composition(value), PlanPolicyV2::Composition(policy))
+                if policy.root_item_id() == item_id =>
+            {
+                composition = Some(value);
+                Family::Composition
+            }
+            (Self::MetaRequireCertified, PlanPolicyV2::MetaRequireCertified) => {
+                Family::MetaRequireCertified
+            }
+            _ => return Err("execution payload disagrees with its plan family or item identity"),
+        };
+        if let Some(output) = output {
+            output.items.push(ExecutionItemV3::new(
+                item_id,
+                family,
+                relation,
+                graph,
+                check,
+                presentation,
+                composition,
+                plan,
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl ExecutionProjectionV3 {
     pub fn try_with_capacity(count: usize) -> Result<Self, ScalarProjectionFailureV3> {
         Ok(Self {
             items: crate::scalar_request::bounded::slots(count)?,
         })
-    }
-
-    pub fn push_planned(
-        &mut self,
-        item_id: SemanticItemIdV2,
-        family: ExecutionFamilyV3,
-        relation: Option<ExecutionRelationV3>,
-        graph: Option<ExecutionGraphQueryV3>,
-        check: Option<ExecutionCheckV3>,
-        presentation: Option<ExecutionPresentationKindV3>,
-        composition: Option<ExecutionCompositionV3>,
-        plan: &SemanticPlanV2,
-    ) {
-        self.items.push(ExecutionItemV3::new(
-            item_id,
-            family,
-            relation,
-            graph,
-            check,
-            presentation,
-            composition,
-            plan,
-        ));
     }
 
     /// Uses the same plan/semantic agreement check as the selected SHOW path.

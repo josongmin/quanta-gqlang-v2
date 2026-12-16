@@ -29,6 +29,6 @@ pub(crate) use quanta_gqlang_v2_execution_contract::producer::{
     project_check, project_composition, project_graph_query, project_presentation,
     project_relation, project_relation_root, ExecutionCompositionBodyProjectionV3,
     ExecutionCompositionProducerProjectionV3, ExecutionCompositionProjectionFailureV3,
-    ExecutionProjectionV3,
+    ExecutionProjectionV3, PlannedExecutionPayloadV3,
 };
 pub(crate) use quanta_gqlang_v2_execution_contract::ExecutionClosureFailureV3;

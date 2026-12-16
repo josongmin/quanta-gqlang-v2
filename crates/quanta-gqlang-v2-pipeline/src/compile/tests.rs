@@ -1,6 +1,6 @@
 use super::assembly::{
     closure_error, item_location_of, record_produced_identity, validate_produced_membership,
-    DocumentMembershipV2, DocumentRunV2, ItemRunV2, PlannedRunV2,
+    DocumentMembershipV2, DocumentRunV2, ItemRunV2,
 };
 use super::*;
 use quanta_gqlang_v2_sema::test_support::{
@@ -979,6 +979,50 @@ fn blocked_analysis_retains_item_failure_and_counts_canonical_diagnostics() {
 }
 
 #[test]
+fn execution_admission_rejects_wrong_plan_family_and_relation_identity() {
+    let fixture = reference_relation_document_v2(ReferenceRelationFixtureV2::Scan)
+        .expect("reference relation");
+    let document = fixture.document();
+    let item_id = fixture.item_id();
+    let lowered = AlgebraSessionV2::new(document)
+        .lower_relation_item(item_id)
+        .expect("lower the admitted relation");
+    let relation = project_relation(document, &lowered).expect("project the admitted relation");
+    let compiled = compile_resolved_document_v2(document).expect("derive the actual plan");
+    let Some(CompiledItemV2::Planned(planned)) = compiled.item(item_id) else {
+        panic!("the exact query item must have a plan");
+    };
+    let plan = planned.plan().expect("query plan");
+    let mut projection = ExecutionProjectionV3::default();
+    assert_eq!(
+        PlannedExecutionPayloadV3::Command.admit(Some(&mut projection), item_id, plan),
+        Err("execution payload disagrees with its plan family or item identity"),
+    );
+    let missing_id = quanta_gqlang_v2_sema::test_support::reference_absent_item_id_v2();
+    assert_eq!(
+        PlannedExecutionPayloadV3::Relation(relation.clone()).admit(
+            Some(&mut projection),
+            missing_id,
+            plan
+        ),
+        Err("execution payload disagrees with its plan family or item identity"),
+    );
+    assert_eq!(
+        PlannedExecutionPayloadV3::Command.admit(None, item_id, plan),
+        Err("execution payload disagrees with its plan family or item identity"),
+    );
+    PlannedExecutionPayloadV3::Relation(relation)
+        .admit(Some(&mut projection), item_id, plan)
+        .expect("the same plan and payload must be admitted");
+    let execution = projection.finish(document.source_id(), b"");
+    let [item] = execution.items() else {
+        panic!("only the accepted relation belongs in the result");
+    };
+    assert_eq!(item.item_id(), item_id);
+    assert_eq!(item.family(), crate::execution::ExecutionFamilyV3::Relation);
+}
+
+#[test]
 fn blocked_rule_analysis_projects_owner_failure_to_every_member_after_counting() {
     use quanta_gqlang_v2_sema::test_support::{reference_rule_document_v2, ReferenceRuleFixtureV2};
     let fixture = reference_rule_document_v2(ReferenceRuleFixtureV2::NonRecursiveDependency)
@@ -987,29 +1031,33 @@ fn blocked_rule_analysis_projects_owner_failure_to_every_member_after_counting()
     let program_id = membership.rule_program_id().expect("rule program");
     let members = membership.rule_member_ids();
     assert_eq!(members.len(), 2);
-    let failure = blocked_fixture_failure("planning.test.item_blocked");
+    let original = blocked_fixture_failure("planning.test.item_blocked");
+    let first = original.diagnostics().first().expect("owner diagnostic");
+    let tied = FrontendDiagnosticV2::new(
+        first.stage(),
+        first.code(),
+        first.severity(),
+        first.primary(),
+        Vec::new(),
+        first.message(),
+    );
+    let failure =
+        FrontendFailureV2::try_new(vec![first.clone(), tied]).expect("distinct tied diagnostics");
     let run = DocumentRunV2 {
         items: members
             .iter()
             .map(|id| {
-                ItemRunV2::Planned(Box::new(PlannedRunV2 {
-                    planned: Box::new(PlannedItemV2::RuleMember(RuleProgramMemberV2::new(
-                        program_id, *id,
-                    ))),
-                    relation: None,
-                    graph: None,
-                    check: None,
-                    presentation: None,
-                    composition: None,
-                }))
+                ItemRunV2::Planned(Box::new(PlannedItemV2::RuleMember(
+                    RuleProgramMemberV2::new(program_id, *id),
+                )))
             })
             .collect(),
         rule_program: None,
         rule_blocked: Some(failure.clone()),
     };
     let analysis = run
-        .into_analysis(SourceIdV2::from_raw(73), 1)
-        .expect("one canonical failure is counted before member fanout");
+        .into_analysis(SourceIdV2::from_raw(73), 2)
+        .expect("the document-level failure is counted once before member fanout");
     assert_eq!(analysis.order.as_ref(), members.as_slice());
     assert_eq!(
         analysis.items(),
@@ -1018,14 +1066,7 @@ fn blocked_rule_analysis_projects_owner_failure_to_every_member_after_counting()
             AnalysisItemV2::BlockedByDiagnostics(failure.diagnostics().into()),
         ]
     );
-    assert_eq!(
-        analysis.diagnostics().as_ref(),
-        &[failure
-            .diagnostics()
-            .first()
-            .expect("nonempty owner failure")
-            .clone()]
-    );
+    assert_eq!(analysis.diagnostics().as_ref(), failure.diagnostics());
 }
 
 #[test]

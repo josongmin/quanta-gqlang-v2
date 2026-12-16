@@ -75,11 +75,10 @@ use crate::diagnostic::{
 };
 use crate::execution::{
     project_check, project_composition, project_graph_query, project_presentation,
-    project_relation, project_relation_root, ExecutionCheckV3, ExecutionClosureFailureV3,
+    project_relation, project_relation_root, ExecutionClosureFailureV3,
     ExecutionCompositionBodyProjectionV3, ExecutionCompositionProducerProjectionV3,
-    ExecutionCompositionProjectionFailureV3, ExecutionCompositionV3, ExecutionDocumentV3,
-    ExecutionFamilyV3, ExecutionGraphQueryV3, ExecutionItemV3, ExecutionPresentationKindV3,
-    ExecutionProjectionV3, ExecutionRelationV3,
+    ExecutionCompositionProjectionFailureV3, ExecutionDocumentV3, ExecutionItemV3,
+    ExecutionProjectionV3, PlannedExecutionPayloadV3,
 };
 
 mod request_owner;
@@ -635,6 +634,7 @@ pub struct AnalysisDocumentV2 {
     source_id: SourceIdV2,
     order: Box<[SemanticItemIdV2]>,
     items: Box<[AnalysisItemV2]>,
+    diagnostics: Box<[FrontendDiagnosticV2]>,
     rule_program: Option<CompiledRuleProgramV2>,
     unresolved: Box<[UnresolvedAnalysisFactV2]>,
 }
@@ -724,19 +724,7 @@ impl AnalysisDocumentV2 {
     /// Canonical sorted and deduplicated diagnostics across all blocked items.
     #[must_use]
     pub fn diagnostics(&self) -> Box<[FrontendDiagnosticV2]> {
-        let diagnostics = self
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                AnalysisItemV2::BlockedByDiagnostics(diagnostics) => Some(diagnostics.as_ref()),
-                AnalysisItemV2::Complete(_) | AnalysisItemV2::NotApplicable(_) => None,
-            })
-            .flatten()
-            .collect::<Vec<_>>();
-        canonicalize_diagnostics(diagnostics)
-            .into_iter()
-            .cloned()
-            .collect()
+        self.diagnostics.clone()
     }
 }
 
@@ -858,11 +846,7 @@ pub fn compile_source_document_v3(
         let checked = CheckedSyntaxDocumentV2::try_from_hir(parsed.hir)
             .map_err(FrontendTransactionErrorV2::from)?;
         let document = resolve_checked_document_v2(checked, authority)?;
-        let (compiled, execution_items) = compile_resolved_parts(&document)?;
-        Ok(CompiledSourceDocumentV3 {
-            compiled,
-            execution: execution_items.finish(source_id, source.as_bytes()),
-        })
+        compile_resolved_source(&document, source)
     })();
     result.map_err(|error| {
         cap_transaction_error(error, source_id, authority.budget().max_diagnostics())
@@ -884,11 +868,7 @@ pub fn compile_source_document_with_lexical_owner_v1<'root, 'source>(
             let checked = CheckedSyntaxDocumentV2::try_from_hir(hir)
                 .map_err(FrontendTransactionErrorV2::from)?;
             let document = resolve_checked_document_v2(checked, authority)?;
-            let (compiled, execution_items) = compile_resolved_parts(&document)?;
-            Ok(CompiledSourceDocumentV3 {
-                compiled,
-                execution: execution_items.finish(source_id, source.as_bytes()),
-            })
+            compile_resolved_source(&document, source)
         })
     })();
     result.map_err(|error| {
@@ -1052,20 +1032,32 @@ pub fn admit_show_planned_source_v2<'root, 'source>(
 pub fn compile_resolved_document_v2(
     document: &SemanticDocumentV2,
 ) -> Result<CompiledDocumentV2, FrontendTransactionErrorV2> {
-    let (compiled, _execution_items) = compile_resolved_parts(document).map_err(|error| {
+    compile_resolved_parts(document, None).map_err(|error| {
         cap_transaction_error(
             error,
             document.source_id(),
             document.budget_receipt().max_diagnostics(),
         )
-    })?;
-    Ok(compiled)
+    })
+}
+
+fn compile_resolved_source(
+    document: &SemanticDocumentV2,
+    source: &str,
+) -> Result<CompiledSourceDocumentV3, FrontendTransactionErrorV2> {
+    let mut execution_items = ExecutionProjectionV3::default();
+    let compiled = compile_resolved_parts(document, Some(&mut execution_items))?;
+    Ok(CompiledSourceDocumentV3 {
+        compiled,
+        execution: execution_items.finish(document.source_id(), source.as_bytes()),
+    })
 }
 
 fn compile_resolved_parts(
     document: &SemanticDocumentV2,
-) -> Result<(CompiledDocumentV2, ExecutionProjectionV3), FrontendTransactionErrorV2> {
-    let (items, rule_program, execution_items) = run_document(document)?.into_compiled()?;
+    execution: Option<&mut ExecutionProjectionV3>,
+) -> Result<CompiledDocumentV2, FrontendTransactionErrorV2> {
+    let (items, rule_program) = run_document(document, execution)?.into_compiled()?;
     let compiled =
         CompiledDocumentV2::try_new(document.source_id(), Vec::new(), items, rule_program)?;
     enforce_diagnostic_limit(
@@ -1073,7 +1065,7 @@ fn compile_resolved_parts(
         compiled.diagnostics().len(),
         document.budget_receipt().max_diagnostics(),
     )?;
-    Ok((compiled, execution_items))
+    Ok(compiled)
 }
 
 /// Analyze one source document against explicit open editor authority.
@@ -1153,7 +1145,7 @@ pub fn analyze_source_document_v2(
 pub fn analyze_resolved_document_v2(
     document: &SemanticDocumentV2,
 ) -> Result<AnalysisDocumentV2, FrontendTransactionErrorV2> {
-    run_document(document)
+    run_document(document, None)
         .map_err(|error| {
             cap_transaction_error(
                 error,
@@ -1434,6 +1426,7 @@ fn incomplete_open_analysis(
         source_id,
         order: declared.order().into(),
         items: items.into_boxed_slice(),
+        diagnostics: diagnostics.into_boxed_slice(),
         rule_program: None,
         unresolved: unresolved.into_boxed_slice(),
     })
