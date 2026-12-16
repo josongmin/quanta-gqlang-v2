@@ -23,6 +23,7 @@ from tools.test_frontend_external_consumer import (
     manifest_dependencies,
     materialize_fixture,
     materialize_negative_bins,
+    negative_matches,
     negative_observations,
     offline_dependency_preflight,
     consume_preflight_stamp,
@@ -32,6 +33,133 @@ from tools.test_frontend_external_consumer import (
     public_api_inventory,
     write_preflight_stamp,
 )
+
+
+class NegativeEvidenceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.fixture = Path(directory.name)
+        self.name = "d01_read_diagnostic_stage"
+        self.source = self.fixture / "src" / "bin" / (self.name + ".rs")
+        self.source.parent.mkdir(parents=True)
+        self.source.write_bytes((FIXTURE_DIR / "negatives" / self.source.name).read_bytes())
+        self.case = consumer_gate.NEGATIVE_CASES[self.name]
+
+    def event(self, *, anchor=None, code=None, message=None, label=None):
+        start = self.source.read_bytes().index((anchor or self.case.anchor).encode())
+        return {
+            "reason": "compiler-message",
+            "manifest_path": str(self.fixture / "Cargo.toml"),
+            "target": {"name": self.name, "kind": ["bin"], "src_path": str(self.source)},
+            "message": {
+                "level": "error",
+                "code": {"code": code or self.case.code},
+                "message": message or self.case.message,
+                "spans": [{
+                    "file_name": str(self.source.relative_to(self.fixture)),
+                    "is_primary": True,
+                    "byte_start": start,
+                    "byte_end": start + 3,
+                    "label": label,
+                }],
+            },
+        }
+
+    def batch(self, *events, exit_code=101, success=False, terminal=True):
+        if terminal:
+            events += ({"reason": "build-finished", "success": success},)
+        result = subprocess.CompletedProcess(
+            ["cargo", "check"], exit_code, "\n".join(json.dumps(event) for event in events), "",
+        )
+        return negative_observations(result, self.fixture, [self.name])[self.name]
+
+    def matches(self, *events):
+        observation = self.batch(*events)
+        return negative_matches(self.case, self.source, observation.errors)[:2]
+
+    def test_one_diagnostic_matches_and_abort_summary_is_ignored(self):
+        event = self.event()
+        summary = dict(event, message={
+            "level": "error", "message": "aborting due to 1 previous error", "spans": [], "code": None,
+        })
+        self.assertEqual(self.matches(event, summary), (True, True))
+
+    def test_same_code_and_message_outside_expression_or_in_rendering_are_insufficient(self):
+        self.assertEqual(self.matches(self.event(anchor="fn main()")), (True, False))
+        event = self.event(message="a different diagnostic")
+        event["message"]["rendered"] = self.case.message
+        self.assertEqual(self.matches(event), (True, False))
+        event["message"]["spans"][0]["byte_end"] = event["message"]["spans"][0]["byte_start"]
+        event["message"]["message"] = self.case.message
+        self.assertEqual(self.matches(event), (True, False))
+
+    def test_type_mismatch_requires_primary_expected_and_found_types(self):
+        self.case = consumer_gate.NegativeCase(
+            "E0308", "mismatched types", self.case.anchor, label="expected DTO, found read",
+        )
+        self.assertEqual(self.matches(self.event(label="expected DTO, found read")), (True, True))
+        self.assertEqual(self.matches(self.event(label="expected DTO, found other")), (True, False))
+
+    def test_different_events_cannot_supply_the_code_and_message(self):
+        with self.assertRaisesRegex(InfrastructureError, "additional compiler errors"):
+            self.matches(self.event(message="different error"), self.event(code="E0308"))
+        with self.assertRaisesRegex(InfrastructureError, "additional compiler errors"):
+            self.matches(self.event(), self.event(anchor="fn main()", code="E0308"))
+
+    def test_struct_update_companions_cannot_replace_explicit_field(self):
+        self.name = "d03_literal_budget_field"
+        self.source = self.source.with_name(self.name + ".rs")
+        self.source.write_bytes((FIXTURE_DIR / "negatives" / self.source.name).read_bytes())
+        self.case = consumer_gate.NEGATIVE_CASES[self.name]
+        inherited_field = "field `max_frame_bytes` of struct `FrontendBudgetV2` is private"
+        update = self.event(anchor="..base", message=inherited_field)
+        self.assertEqual(self.matches(self.event(), update), (True, True))
+        self.assertEqual(self.matches(update), (False, False))
+        with self.assertRaisesRegex(InfrastructureError, "additional compiler errors"):
+            self.matches(self.event(), self.event(anchor="..base", code="E0308"))
+
+    def test_target_manifest_primary_path_and_foreign_errors_fail_closed(self):
+        event = self.event()
+        event["target"]["src_path"] = str(self.fixture / "src" / "main.rs")
+        with self.assertRaisesRegex(InfrastructureError, "wrong source path"):
+            self.batch(event)
+        event = self.event()
+        event["manifest_path"] = str(self.fixture / "other" / "Cargo.toml")
+        with self.assertRaisesRegex(InfrastructureError, "not a fixture bin"):
+            self.batch(event)
+        event = self.event()
+        event["message"]["spans"][0]["file_name"] = "src/main.rs"
+        with self.assertRaisesRegex(InfrastructureError, "not anchored"):
+            self.batch(event)
+        event = self.event()
+        event["target"]["name"] = "build-script-build"
+        with self.assertRaisesRegex(InfrastructureError, "failed outside its probes"):
+            self.batch(event)
+        event = self.event()
+        event["message"]["spans"] = []
+        with self.assertRaisesRegex(InfrastructureError, "unattributed rustc error"):
+            self.batch(event)
+
+    def test_require_coherent_batch_and_per_bin_terminal_results(self):
+        valid = self.event()
+        for kwargs in (
+            {"terminal": False}, {"exit_code": -9}, {"exit_code": 0}, {"success": True},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(
+                InfrastructureError, "inconsistent Cargo negative batch status",
+            ):
+                self.batch(valid, **kwargs)
+        with self.assertRaisesRegex(InfrastructureError, "either an artifact or source errors"):
+            self.batch()
+
+        artifact = {key: value for key, value in valid.items() if key != "message"}
+        artifact["reason"] = "compiler-artifact"
+        self.assertTrue(self.batch(artifact, exit_code=0, success=True).compiled)
+        with self.assertRaisesRegex(InfrastructureError, "either an artifact or source errors"):
+            self.batch(artifact, valid)
+        with self.assertRaisesRegex(InfrastructureError, "disagrees with its probe results"):
+            self.batch(artifact)
 
 
 class ExternalConsumerCacheTest(unittest.TestCase):
@@ -58,58 +186,6 @@ class ExternalConsumerCacheTest(unittest.TestCase):
         self.assertIn(REPOSITORY_ROOT / "Cargo.toml", paths)
         self.assertIn(FIXTURE_DIR / "Cargo.toml", paths)
         self.assertEqual(len([path for path in paths if path.parent.parent == REPOSITORY_ROOT / "crates"]), 15)
-
-    def test_negative_cargo_json_is_bound_to_exact_probe_source(self):
-        name = "d01_read_diagnostic_stage"
-        with tempfile.TemporaryDirectory() as directory:
-            fixture = Path(directory)
-            source = fixture / "src" / "bin" / (name + ".rs")
-            source.parent.mkdir(parents=True)
-            source.write_text("fn main() {}\n", encoding="utf-8")
-            event = {
-                "reason": "compiler-message",
-                "target": {"name": name, "src_path": str(source)},
-                "message": {
-                    "level": "error",
-                    "code": {"code": "E0616"},
-                    "message": "private field",
-                    "rendered": "error[E0616]: field `stage` is private",
-                    "spans": [{"file_name": str(source), "is_primary": True}],
-                },
-            }
-            result = subprocess.CompletedProcess(
-                ["cargo", "check"], 101, json.dumps(event), "cargo summary"
-            )
-            observation = negative_observations(result, fixture)[name]
-            self.assertTrue(observation["attempted"])
-            self.assertFalse(observation["compiled"])
-            self.assertEqual(observation["codes"], {"E0616"})
-            self.assertIn("field `stage` is private", observation["rendered"][0])
-
-            artifact = subprocess.CompletedProcess(
-                ["cargo", "check"], 0,
-                json.dumps({
-                    "reason": "compiler-artifact",
-                    "target": {"name": name, "src_path": str(source)},
-                }),
-                "",
-            )
-            self.assertTrue(negative_observations(artifact, fixture)[name]["compiled"])
-
-            event["target"]["src_path"] = str(fixture / "src" / "main.rs")
-            bad = subprocess.CompletedProcess(
-                ["cargo", "check"], 101, json.dumps(event), "cargo summary"
-            )
-            with self.assertRaisesRegex(InfrastructureError, "wrong source path"):
-                negative_observations(bad, fixture)
-
-            event["target"]["src_path"] = str(source)
-            event["message"]["spans"][0]["file_name"] = str(fixture / "src" / "main.rs")
-            unanchored = subprocess.CompletedProcess(
-                ["cargo", "check"], 101, json.dumps(event), "cargo summary"
-            )
-            with self.assertRaisesRegex(InfrastructureError, "not anchored to its probe source"):
-                negative_observations(unanchored, fixture)
 
     def test_negative_bins_are_stable_and_reject_foreign_cache_entries(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -397,9 +473,36 @@ class ExternalConsumerCacheTest(unittest.TestCase):
         built = subprocess.CompletedProcess(["cargo", "build"], 0, "", "")
         panicked = subprocess.CompletedProcess(["consumer"], 101, "", "thread 'main' panicked")
         self.assertEqual(
-            positive_outcome(built, panicked),
+            positive_outcome(built, panicked, FIXTURE_DIR),
             ("violation", "positive consumer program failed during execution"),
         )
+
+    def test_positive_compile_failure_is_bound_to_json_source_not_stderr(self):
+        source = FIXTURE_DIR / "src" / "main.rs"
+        event = {
+            "reason": "compiler-message",
+            "manifest_path": str(FIXTURE_DIR / "Cargo.toml"),
+            "target": {
+                "name": consumer_gate.FIXTURE_PACKAGE, "kind": ["bin"], "src_path": str(source),
+            },
+            "message": {
+                "level": "error", "code": {"code": "E0432"}, "message": "unresolved facade import",
+                "spans": [{
+                    "file_name": "src/main.rs", "is_primary": True,
+                    "byte_start": 1, "byte_end": 4, "label": None,
+                }],
+            },
+        }
+        build = subprocess.CompletedProcess(["cargo", "build"], 101, json.dumps(event), "")
+        self.assertEqual(
+            positive_outcome(build, None, FIXTURE_DIR),
+            ("violation", "positive program failed to compile: unresolved facade import"),
+        )
+        event["manifest_path"] = "foreign/Cargo.toml"
+        foreign = subprocess.CompletedProcess(
+            ["cargo", "build"], 101, json.dumps(event), "--> src/main.rs:1:2",
+        )
+        self.assertEqual(positive_outcome(foreign, None, FIXTURE_DIR)[0], "infrastructure")
 
     @staticmethod
     def compile_rust_contract(source: str) -> subprocess.CompletedProcess:

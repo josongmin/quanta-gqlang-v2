@@ -46,10 +46,9 @@ use quanta_gqlang_v2_sema::{
 #[cfg(test)]
 use sha2::{Digest as _, Sha256};
 
-pub use quanta_gqlang_v2_sema::OperatorSemanticKindV2 as ExecutionOperatorKindV3;
 pub use vocabulary::{
     execution_operator_descriptor_v3, ExecutionOperatorDescriptorErrorV3,
-    ExecutionOperatorDescriptorV3,
+    ExecutionOperatorDescriptorV3, ExecutionOperatorKindV3,
 };
 
 /// SHA-256 digest of the canonical execution-contract encoding.

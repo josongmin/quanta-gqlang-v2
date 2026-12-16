@@ -3,11 +3,82 @@
 use super::{
     hex_lower, AuthorityLaneV2, CardinalityV1, EffectClassV2, EvaluationDeterminismV2,
     EvidenceRequirementV2, ExecutionAuthorityV3, ExecutionClosureFailureV3, ExecutionDeterminismV3,
-    ExecutionEffectV3, ExecutionEvidenceV3, ExecutionOperatorKindV3, ExecutionPlanV3,
-    ExecutionPolicyFamilyV3, JoinModeV2, LogicalQuantifierKindV2, NullOrderV2, PlanPolicyV2,
-    RelationExistsPolarityV2, ResolvedCallTargetV2, ScalarTyV1, SemanticPlanV2, SortDirectionV2,
-    ValueTypeV1,
+    ExecutionEffectV3, ExecutionEvidenceV3, ExecutionPlanV3, ExecutionPolicyFamilyV3, JoinModeV2,
+    LogicalQuantifierKindV2, NullOrderV2, PlanPolicyV2, RelationExistsPolarityV2,
+    ResolvedCallTargetV2, ScalarTyV1, SemanticPlanV2, SortDirectionV2, ValueTypeV1,
 };
+use quanta_gqlang_v2_sema::OperatorSemanticKindV2;
+
+/// Closed execution vocabulary for a canonical operator overload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionOperatorKindV3 {
+    UnaryNegate,
+    UnaryPositive,
+    Not,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    And,
+    Or,
+    Xor,
+    Concat,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    NotEqual,
+}
+
+impl ExecutionOperatorKindV3 {
+    /// Canonical spelling for display. Several overload kinds share a spelling.
+    #[must_use]
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::UnaryNegate | Self::Subtract => "-",
+            Self::UnaryPositive | Self::Add => "+",
+            Self::Not => "not",
+            Self::Multiply => "*",
+            Self::Divide => "/",
+            Self::Remainder => "%",
+            Self::And => "and",
+            Self::Or => "or",
+            Self::Xor => "xor",
+            Self::Concat => "++",
+            Self::Less => "<",
+            Self::LessEqual => "<=",
+            Self::Greater => ">",
+            Self::GreaterEqual => ">=",
+            Self::Equal => "=",
+            Self::NotEqual => "!=",
+        }
+    }
+
+    const fn project(kind: OperatorSemanticKindV2) -> Self {
+        match kind {
+            OperatorSemanticKindV2::UnaryNegate => Self::UnaryNegate,
+            OperatorSemanticKindV2::UnaryPositive => Self::UnaryPositive,
+            OperatorSemanticKindV2::Not => Self::Not,
+            OperatorSemanticKindV2::Add => Self::Add,
+            OperatorSemanticKindV2::Subtract => Self::Subtract,
+            OperatorSemanticKindV2::Multiply => Self::Multiply,
+            OperatorSemanticKindV2::Divide => Self::Divide,
+            OperatorSemanticKindV2::Remainder => Self::Remainder,
+            OperatorSemanticKindV2::And => Self::And,
+            OperatorSemanticKindV2::Or => Self::Or,
+            OperatorSemanticKindV2::Xor => Self::Xor,
+            OperatorSemanticKindV2::Concat => Self::Concat,
+            OperatorSemanticKindV2::Less => Self::Less,
+            OperatorSemanticKindV2::LessEqual => Self::LessEqual,
+            OperatorSemanticKindV2::Greater => Self::Greater,
+            OperatorSemanticKindV2::GreaterEqual => Self::GreaterEqual,
+            OperatorSemanticKindV2::Equal => Self::Equal,
+            OperatorSemanticKindV2::NotEqual => Self::NotEqual,
+        }
+    }
+}
 
 /// Canonical overload semantics for downstream execution. Not part of the encoded DTO.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +119,7 @@ pub fn execution_operator_descriptor_v3(
         }
     })?;
     Ok(descriptor.map(|descriptor| ExecutionOperatorDescriptorV3 {
-        kind: descriptor.kind(),
+        kind: ExecutionOperatorKindV3::project(descriptor.kind()),
         operands: descriptor
             .operand_types()
             .iter()
