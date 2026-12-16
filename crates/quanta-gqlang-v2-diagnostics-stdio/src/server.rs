@@ -232,6 +232,17 @@ fn serialize_response<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>, 
     Ok(output.bytes)
 }
 
+fn validate_id(id: &Value) -> Result<(), ProtocolErrorV2> {
+    if matches!(id, Value::String(_) | Value::Number(_)) {
+        Ok(())
+    } else {
+        Err(ProtocolErrorV2::new(
+            "invalid_id",
+            "id must be a JSON string or number",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::serialize_response;
@@ -278,16 +289,5 @@ mod tests {
             expected
         );
         assert!(visited_tail.get());
-    }
-}
-
-fn validate_id(id: &Value) -> Result<(), ProtocolErrorV2> {
-    if matches!(id, Value::String(_) | Value::Number(_)) {
-        Ok(())
-    } else {
-        Err(ProtocolErrorV2::new(
-            "invalid_id",
-            "id must be a JSON string or number",
-        ))
     }
 }
