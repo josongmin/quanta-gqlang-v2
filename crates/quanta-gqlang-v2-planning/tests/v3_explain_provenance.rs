@@ -1,7 +1,6 @@
 #![expect(
     clippy::expect_used,
-    clippy::panic,
-    reason = "integration tests assert with expect/unwrap/indexing/panic and match exhaustively; allowed for test targets only"
+    reason = "integration tests require sealed fixtures and successful plan assembly"
 )]
 
 //! Logical explain-note provenance rails (ticket 07, decision `D24`).
