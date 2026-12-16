@@ -893,20 +893,20 @@ mod lexical_owner_tests {
     // SHOW MODELS consists of two identifier tokens and EOF, even with padding.
     const SHOW_MODELS_LEXICAL_BYTES: usize =
         std::mem::size_of::<Vec<TokenV1>>() + 3 * std::mem::size_of::<TokenV1>() + 4 + 6;
+    const PARSER_ITEM_BYTES: usize =
+        std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
+    const HIR_ITEM_BYTES: usize =
+        std::mem::size_of::<Vec<ProgramItemHirV1>>() + std::mem::size_of::<ProgramItemHirV1>();
+    const SHOW_BOX_BYTES: usize = std::mem::size_of::<quanta_gqlang_v2_hir::PresentationHirV1>();
+    const SHOW_MODELS_TOTAL_BYTES: usize =
+        SHOW_MODELS_LEXICAL_BYTES + PARSER_ITEM_BYTES + SHOW_BOX_BYTES + HIR_ITEM_BYTES;
 
     #[test]
     fn parsed_hir_retains_lexical_permit_until_owner_drop() {
         let source_id = SourceIdV2::from_raw(31);
         let source = String::from("show models");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_demand = SHOW_MODELS_LEXICAL_BYTES;
-        let parser_demand =
-            std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
-        let hir_demand =
-            std::mem::size_of::<Vec<ProgramItemHirV1>>() + std::mem::size_of::<ProgramItemHirV1>();
-        let show_box_demand = std::mem::size_of::<quanta_gqlang_v2_hir::PresentationHirV1>();
-        let demand = u64::try_from(lexical_demand + parser_demand + hir_demand + show_box_demand)
-            .expect("logical demand fits u64");
+        let demand = u64::try_from(SHOW_MODELS_TOTAL_BYTES).expect("logical demand fits u64");
         let host = FrontendLexicalHostCeilingV1::try_new(demand).expect("host ceiling");
         let root = FrontendLexicalMaterializationRootV1::issue_v1(source_id, &source, demand, host)
             .expect("source-bound root");
@@ -927,16 +927,9 @@ mod lexical_owner_tests {
     #[test]
     fn show_hir_vector_one_byte_short_rejects_and_releases_all_prior_permits() {
         let source_id = SourceIdV2::from_raw(33);
-        let source = String::from("show models");
+        let source = String::from(" show models ");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = SHOW_MODELS_LEXICAL_BYTES;
-        let parser_bytes =
-            std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
-        let hir_bytes =
-            std::mem::size_of::<Vec<ProgramItemHirV1>>() + std::mem::size_of::<ProgramItemHirV1>();
-        let show_box_bytes = std::mem::size_of::<quanta_gqlang_v2_hir::PresentationHirV1>();
-        let total = u64::try_from(lexical_bytes + parser_bytes + hir_bytes + show_box_bytes)
-            .expect("logical demand fits u64");
+        let total = u64::try_from(SHOW_MODELS_TOTAL_BYTES).expect("logical demand fits u64");
         let host = FrontendLexicalHostCeilingV1::try_new(total).expect("host ceiling");
         let root =
             FrontendLexicalMaterializationRootV1::issue_v1(source_id, &source, total - 1, host)
@@ -945,6 +938,7 @@ mod lexical_owner_tests {
             .err()
             .expect("HIR vector must reject before birth");
         assert_eq!(error.code, ParseErrorCodeV1::ResourceExhausted);
+        assert_eq!(error.span, SpanV1::new(0, 13));
         assert_eq!(root.live_bytes_v1(), 0);
     }
 
@@ -953,12 +947,9 @@ mod lexical_owner_tests {
         let source_id = SourceIdV2::from_raw(37);
         let source = String::from(" show models ");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = SHOW_MODELS_LEXICAL_BYTES;
-        let parser_bytes =
-            std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
-        let show_box_bytes = std::mem::size_of::<quanta_gqlang_v2_hir::PresentationHirV1>();
-        let short = u64::try_from(lexical_bytes + parser_bytes + show_box_bytes - 1)
-            .expect("logical demand fits u64");
+        let short =
+            u64::try_from(SHOW_MODELS_LEXICAL_BYTES + PARSER_ITEM_BYTES + SHOW_BOX_BYTES - 1)
+                .expect("logical demand fits u64");
         let host = FrontendLexicalHostCeilingV1::try_new(short + 1).expect("host ceiling");
         let root = FrontendLexicalMaterializationRootV1::issue_v1(source_id, &source, short, host)
             .expect("one-byte-short request");
@@ -971,7 +962,7 @@ mod lexical_owner_tests {
     }
 
     #[test]
-    fn show_hir_vector_rejects_foreign_source_root() {
+    fn lexical_parse_rejects_equal_bytes_from_a_foreign_invocation() {
         let source_id = SourceIdV2::from_raw(34);
         let source = String::from("show models");
         let foreign_source = String::from("show models");
@@ -980,9 +971,14 @@ mod lexical_owner_tests {
         let root =
             FrontendLexicalMaterializationRootV1::issue_v1(source_id, &foreign_source, 4096, host)
                 .expect("foreign invocation root");
-        assert!(
-            parse_source_document_with_lexical_owner_v1(source_id, &source, &budget, &root)
-                .is_err()
+        let error = parse_source_document_with_lexical_owner_v1(source_id, &source, &budget, &root)
+            .err()
+            .expect("foreign source invocation must reject");
+        assert_eq!(error.code, ParseErrorCodeV1::ResourceExhausted);
+        assert_eq!(error.span, SpanV1::new(0, 11));
+        assert_eq!(
+            error.message,
+            "lexical materialization owner belongs to another source invocation"
         );
         assert_eq!(root.live_bytes_v1(), 0);
     }
@@ -995,11 +991,7 @@ mod lexical_owner_tests {
         // Three identifiers, two colons, and EOF. Only identifiers own bytes.
         let lexical_bytes =
             std::mem::size_of::<Vec<TokenV1>>() + 6 * std::mem::size_of::<TokenV1>() + 8 + 5 + 3;
-        let parser_bytes =
-            std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
-        let hir_bytes =
-            std::mem::size_of::<Vec<ProgramItemHirV1>>() + std::mem::size_of::<ProgramItemHirV1>();
-        let base = u64::try_from(lexical_bytes + parser_bytes + hir_bytes)
+        let base = u64::try_from(lexical_bytes + PARSER_ITEM_BYTES + HIR_ITEM_BYTES)
             .expect("base logical demand fits u64");
         let exact = base + 3;
         let host = FrontendLexicalHostCeilingV1::try_new(exact).expect("host ceiling");
@@ -1020,7 +1012,7 @@ mod lexical_owner_tests {
         let short = FrontendLexicalMaterializationRootV1::issue_v1(
             source_id,
             &source,
-            u64::try_from(lexical_bytes + parser_bytes).unwrap() + 2,
+            u64::try_from(lexical_bytes + PARSER_ITEM_BYTES).unwrap() + 2,
             host,
         )
         .expect("one-byte-short before reference copy");
@@ -1034,22 +1026,37 @@ mod lexical_owner_tests {
     }
 
     #[test]
-    fn parser_item_slot_one_byte_short_rejects_and_releases_lexical_permit() {
+    fn parser_item_slot_budget_gates_grammar_and_releases_lexical_permit() {
         let source_id = SourceIdV2::from_raw(32);
-        let source = String::from("show models");
+        // Same token and byte counts as `show models`. The invalid category
+        // rejects during grammar processing, before any box or HIR Vec debit.
+        let source = String::from("show absent");
         let budget = ParseBudgetV2::standard_v2();
-        let lexical_bytes = SHOW_MODELS_LEXICAL_BYTES;
-        let item_bytes =
-            std::mem::size_of::<Vec<SurfaceItemV1>>() + std::mem::size_of::<SurfaceItemV1>();
-        let total = u64::try_from(lexical_bytes + item_bytes).expect("logical demand fits u64");
-        let host = FrontendLexicalHostCeilingV1::try_new(total).expect("host ceiling");
-        let root =
-            FrontendLexicalMaterializationRootV1::issue_v1(source_id, &source, total - 1, host)
-                .expect("one-byte-short request");
-        let error = parse_source_document_with_lexical_owner_v1(source_id, &source, &budget, &root)
-            .err()
-            .expect("parser item vector must reject before birth");
-        assert_eq!(error.code, ParseErrorCodeV1::ResourceExhausted);
-        assert_eq!(root.live_bytes_v1(), 0);
+        let exact = u64::try_from(SHOW_MODELS_LEXICAL_BYTES + PARSER_ITEM_BYTES)
+            .expect("logical demand fits u64");
+        let host = FrontendLexicalHostCeilingV1::try_new(exact).expect("host ceiling");
+        for (limit, code, span) in [
+            (
+                exact - 1,
+                ParseErrorCodeV1::ResourceExhausted,
+                SpanV1::new(0, 11),
+            ),
+            (
+                exact,
+                ParseErrorCodeV1::UnsupportedConstruct,
+                SpanV1::new(5, 11),
+            ),
+        ] {
+            let root =
+                FrontendLexicalMaterializationRootV1::issue_v1(source_id, &source, limit, host)
+                    .expect("source-bound request");
+            let error =
+                parse_source_document_with_lexical_owner_v1(source_id, &source, &budget, &root)
+                    .err()
+                    .expect("invalid SHOW must reject");
+            assert_eq!(error.code, code, "limit {limit}");
+            assert_eq!(error.span, span, "limit {limit}");
+            assert_eq!(root.live_bytes_v1(), 0, "limit {limit}");
+        }
     }
 }

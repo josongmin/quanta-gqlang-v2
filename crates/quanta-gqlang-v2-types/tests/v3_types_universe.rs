@@ -112,38 +112,44 @@ fn relation_catalog_distinguishes_duplicate_id_from_duplicate_lookup_name() {
         location: checked(&registry, 1, 0),
         host_binding_identity: None,
     };
+    let primary = loc(2, 2);
+    let secondary = loc(1, 0);
+    let duplicate_lookup = TypeAuthorityDiagnosticV2::DuplicateRelationSource {
+        name: "users".into(),
+        primary,
+        secondary,
+    };
     let cases = [
         (
             "same ID only",
             "pkg::users",
             "people",
-            "types.duplicate_relation_source_id",
+            TypeAuthorityDiagnosticV2::DuplicateRelationSourceId {
+                id: "host::pkg::users".into(),
+                primary,
+                secondary,
+            },
         ),
         (
             "same lookup only",
             "pkg::people",
             "users",
-            "types.duplicate_relation_source",
+            duplicate_lookup.clone(),
         ),
-        (
-            "both collide",
-            "pkg::users",
-            "users",
-            "types.duplicate_relation_source",
-        ),
+        ("both collide", "pkg::users", "users", duplicate_lookup),
     ];
-    for (case, qualified_name, lookup_name, expected_code) in cases {
+    for (case, qualified_name, lookup_name, expected) in cases {
         let second = RelationSourceInputV2 {
             qualified_name: qualified_name.into(),
             lookup_name: lookup_name.into(),
             provenance: "duplicate".into(),
-            location: checked(&registry, 1, 2),
+            location: checked(&registry, 2, 2),
             ..first.clone()
         };
         let diagnostic =
             RelationCatalogV2::try_new(vec![first.clone(), second], &registry, authority_budget())
                 .unwrap_err();
-        assert_eq!(diagnostic.code(), expected_code, "{case}");
+        assert_eq!(diagnostic, expected, "{case}");
     }
 }
 

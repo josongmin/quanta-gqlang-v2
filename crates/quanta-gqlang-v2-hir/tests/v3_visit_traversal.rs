@@ -677,49 +677,33 @@ fn legality_default_hook_visits_semantic_confirm_query_once() {
     );
 }
 
-/// Counts ONLY value nodes by overriding `visit_value`; deliberately does NOT
-/// override `visit_bool`, so every bool node is traversed through the trait
-/// DEFAULT `visit_bool` hook (which delegates to `walk_bool`). The bool->value
-/// kernel edges (Compare operands) are then the observation surface: if the
-/// default `visit_bool` body stopped delegating to `walk_bool`, nested bools
-/// would not recurse and their value operands would never be reached.
+/// Record leaf identities while traversing booleans through the default hook.
 #[derive(Default)]
-struct BoolNestedValueCounter {
-    values: usize,
-}
+struct BoolOperandTrace(Vec<HirNodeIdV1>);
 
-impl HirVisitorV1 for BoolNestedValueCounter {
-    fn visit_value(&mut self, _node: &ValueExprHirV1) {
-        self.values += 1;
-        // intentionally do not recurse: every value here is a leaf symbol, and
-        // the point is to count reach through the DEFAULT visit_bool delegation.
+impl HirVisitorV1 for BoolOperandTrace {
+    fn visit_value(&mut self, node: &ValueExprHirV1) {
+        self.0.push(node.id);
     }
 }
 
 #[test]
 fn default_bool_hook_delegates_into_walk_bool_reaching_value_operands() {
-    let b = HirBuilderV1::new();
+    let builder = HirBuilderV1::new();
     // and( or( a < b , not( c < d ) ) , e < f )
-    // Six leaf value operands, each reachable ONLY by the default visit_bool
-    // hook recursing through And/Or/Not into the three Compare nodes.
-    let leaf = |name: &str, s: usize| b.symbol(name, SpanV1::new(s, s + 1));
-    let cmp_ab = b.compare("<", leaf("a", 0), leaf("b", 2), SpanV1::new(0, 3));
-    let cmp_cd = b.compare("<", leaf("c", 6), leaf("d", 8), SpanV1::new(6, 9));
-    let not_cd = b.not(cmp_cd, SpanV1::new(4, 9));
-    let disj = b.or(cmp_ab, not_cd, SpanV1::new(0, 9));
-    let cmp_ef = b.compare("<", leaf("e", 12), leaf("f", 14), SpanV1::new(12, 15));
-    let conj = b.and(disj, cmp_ef, SpanV1::new(0, 15));
+    let [a, b, c, d, e, f] = [("a", 0), ("b", 2), ("c", 6), ("d", 8), ("e", 12), ("f", 14)]
+        .map(|(name, start)| builder.symbol(name, SpanV1::new(start, start + 1)));
+    let expected = [a.id, b.id, c.id, d.id, e.id, f.id];
+    let cmp_ab = builder.compare("<", a, b, SpanV1::new(0, 3));
+    let cmp_cd = builder.compare("<", c, d, SpanV1::new(6, 9));
+    let not_cd = builder.not(cmp_cd, SpanV1::new(4, 9));
+    let disj = builder.or(cmp_ab, not_cd, SpanV1::new(0, 9));
+    let cmp_ef = builder.compare("<", e, f, SpanV1::new(12, 15));
+    let conj = builder.and(disj, cmp_ef, SpanV1::new(0, 15));
 
-    let mut counter = BoolNestedValueCounter::default();
-    // Drive through the DEFAULT visit_bool hook (the visitor does not override it).
-    counter.visit_bool(&conj);
-
-    // All three Compares contribute 2 value operands each = 6. Reaching them
-    // requires the default visit_bool to delegate into walk_bool at every level
-    // (And -> Or -> {Compare, Not -> Compare}, and And -> Compare). If the
-    // default body were replaced with `()`, recursion stops at the top And and
-    // the count collapses to 0.
-    assert_eq!(counter.values, 6);
+    let mut trace = BoolOperandTrace::default();
+    trace.visit_bool(&conj);
+    assert_eq!(trace.0, expected);
 }
 
 #[test]
