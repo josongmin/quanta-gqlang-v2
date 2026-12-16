@@ -548,7 +548,11 @@ ordering within the resulting sequence.
 
 `execution_operator_descriptor_v3(raw_id)` returns the canonical overload's typed
 semantic kind, ordered operand domains and result domain. The descriptor is
-derived from the existing closed type-checker registry. Unknown IDs return
+derived from the existing closed type-checker registry. Execution owns
+`ExecutionOperatorKindV3` and exhaustively projects every type-checker operator
+kind. The facade retains the existing variant and `symbol()` spellings. Code
+that relied on identity with the internal Types enum needs to use the facade
+type and rebuild against the new source pin. Unknown IDs return
 `Ok(None)`; invalid registry construction returns a typed error. Runtime consumers
 dispatch through the semantic kind and validate the exact domains, rather than
 interpreting operator spellings or maintaining an ID table. This lookup API adds

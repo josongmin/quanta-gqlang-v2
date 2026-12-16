@@ -23,12 +23,10 @@ reuses the checkout's gitignored Cargo target:
    enum matches make rustc type-check its curated API uses; require exit 0
    plus the exact marker ``external-consumer positive: ok``;
 
-4. run privacy probes as complete ``src/main.rs`` programs through ``cargo
-   check --quiet``. The allowlist and manifest checks already prove that
-   unlisted root symbols, public modules, and owner crates are unreachable;
-   these probes cover the separate property that selected fields and
-   constructors stay private. Two struct-literal diagnostics carry no E-code,
-   so those map entries require that no coded error appears;
+4. check every registered privacy bin in one Cargo run. Require its exact
+   source, terminal result, and a single diagnostic whose code, message,
+   and primary span identify the forbidden expression. Struct update can
+   also report private fields inherited at ``..base``;
 
 5. diff ``cargo public-api -p quanta-gqlang-v2-frontend-contract --simplified``
    against the pinned allowlist literal (extra/missing names). This invocation
@@ -70,8 +68,9 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, IO, List, Optional, Sequence, Tuple
+from typing import Dict, IO, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.process_guard import ProcessTimeoutError, run_bounded  # noqa: E402
@@ -315,86 +314,137 @@ PINNED_ALLOWLIST: Tuple[str, ...] = (
     "SpanV1",
 )
 
-# name -> (expected compiler code, expected message needle). The public-name
-# allowlist and manifest topology are the SSOT for root/module/crate reachability;
-# these fixtures cover privacy, which that SSOT cannot express.
-NEGATIVE_CASES: Dict[str, Tuple[str, str]] = {
-    # Privacy probes on curated roots (read, write, struct literal,
-    # private associated function). An empty expected code pins a rustc
-    # diagnostic that carries no E-code at all (rustc 1.81 reports a struct
-    # literal over private fields as an uncoded `error:`), which the gate treats
-    # as "no coded error may appear".
-    "d01_read_diagnostic_stage": ("E0616", "field `stage` of struct `FrontendDiagnosticV2` is private"),
-    "d02_write_diagnostic_severity": (
+class NegativeCase(NamedTuple):
+    code: str
+    message: str
+    anchor: str
+    label: str = ""
+    update_struct: str = ""
+
+
+NEGATIVE_CASES = {
+    "d01_read_diagnostic_stage": NegativeCase(
+        "E0616", "field `stage` of struct `FrontendDiagnosticV2` is private", "diagnostic.stage",
+    ),
+    "d02_write_diagnostic_severity": NegativeCase(
         "E0616",
         "field `severity` of struct `FrontendDiagnosticV2` is private",
+        "diagnostic.severity",
     ),
-    "d03_literal_budget_field": (
-        "",
-        "cannot construct `FrontendBudgetV2` with struct literal syntax due to private fields",
+    "d03_literal_budget_field": NegativeCase(
+        "E0451", "field `max_source_bytes` of struct `FrontendBudgetV2` is private",
+        "max_source_bytes:", update_struct="FrontendBudgetV2",
     ),
-    "d04_read_analysis_items": ("E0616", "field `items` of struct `AnalysisDocumentV2` is private"),
-    "d05_read_plan_authority_lane": ("E0616", "field `authority_lane` of struct `SemanticPlanV2` is private"),
-    "d06_read_checked_span_location": (
+    "d04_read_analysis_items": NegativeCase(
+        "E0616", "field `items` of struct `AnalysisDocumentV2` is private", "document.items",
+    ),
+    "d05_read_plan_authority_lane": NegativeCase(
+        "E0616", "field `authority_lane` of struct `SemanticPlanV2` is private", "plan.authority_lane",
+    ),
+    "d06_read_checked_span_location": NegativeCase(
         "E0616",
         "field `location` of struct `CheckedLocatedSpanV2` is private",
+        "span.location",
     ),
-    "d07_read_unresolved_code": ("E0616", "field `code` of struct `UnresolvedAnalysisFactV2` is private"),
-    "d08_read_closed_authority_modules": (
+    "d07_read_unresolved_code": NegativeCase(
+        "E0616", "field `code` of struct `UnresolvedAnalysisFactV2` is private", "fact.code",
+    ),
+    "d08_read_closed_authority_modules": NegativeCase(
         "E0616",
         "field `modules` of struct `ClosedFrontendAuthorityV2` is private",
+        "authority.modules",
     ),
-    "d09_literal_plan_field": (
-        "",
-        "cannot construct `SemanticPlanV2` with struct literal syntax due to private fields",
+    "d09_literal_plan_field": NegativeCase(
+        "E0451", "field `authority_lane` of struct `SemanticPlanV2` is private",
+        "authority_lane:", update_struct="SemanticPlanV2",
     ),
-    "d10_private_plan_from_parts": ("E0624", "associated function `from_parts` is private"),
-    "d11_private_rule_member_new": ("E0624", "associated function `new` is private"),
-    "d12_read_budget_max_source_bytes": (
+    "d10_private_plan_from_parts": NegativeCase(
+        "E0624", "associated function `from_parts` is private", "SemanticPlanV2::from_parts;",
+    ),
+    "d11_private_rule_member_new": NegativeCase(
+        "E0624", "associated function `new` is private", "RuleProgramMemberV2::new;",
+    ),
+    "d12_read_budget_max_source_bytes": NegativeCase(
         "E0616",
         "field `max_source_bytes` of struct `FrontendBudgetV2` is private",
+        "budget.max_source_bytes",
     ),
-    "d13_read_execution_composition_bindings": (
+    "d13_read_execution_composition_bindings": NegativeCase(
         "E0616",
         "field `bindings` of struct `ExecutionCompositionV3` is private",
+        "composition.bindings",
     ),
-    "d14_import_retired_compiled_item_v1": ("E0432", "no `CompiledItemV1` in the root"),
-    "d15_private_execution_document_new": ("E0624", "associated function `new` is private"),
-    "d16_import_generic_request_owner": ("E0432", "no `FrontendRequestOwnedValueV3` in the root"),
-    "d17_read_parsed_request_owner": ("E0616", "field `owner` of struct `ParsedRequestSourceV3` is private"),
-    "d18_map_checked_request_owner": ("E0599", "no method named `try_map_v3` found"),
-    "d19_read_scalar_execution_owner": (
+    "d14_import_retired_compiled_item_v1": NegativeCase(
+        "E0432", "unresolved import `quanta_gqlang_v2_frontend_contract::CompiledItemV1`",
+        "use quanta_gqlang_v2_frontend_contract::CompiledItemV1;",
+    ),
+    "d15_private_execution_document_new": NegativeCase(
+        "E0624", "associated function `new` is private", "ExecutionDocumentV3::new(",
+    ),
+    "d16_import_generic_request_owner": NegativeCase(
+        "E0432", "unresolved import `quanta_gqlang_v2_frontend_contract::FrontendRequestOwnedValueV3`",
+        "use quanta_gqlang_v2_frontend_contract::FrontendRequestOwnedValueV3;",
+    ),
+    "d17_read_parsed_request_owner": NegativeCase(
+        "E0616", "field `owner` of struct `ParsedRequestSourceV3` is private", "parsed.owner",
+    ),
+    "d18_map_checked_request_owner": NegativeCase(
+        "E0599", "no method named `try_map_v3` found for struct `CheckedRequestSourceV3`",
+        "checked.try_map_v3(",
+    ),
+    "d19_read_scalar_execution_owner": NegativeCase(
         "E0616", "field `owner` of struct `AdmittedScalarExecutionDocumentV3` is private",
+        "document.owner",
     ),
-    "d20_read_shared_scalar_payload": (
+    "d20_read_shared_scalar_payload": NegativeCase(
         "E0616", "field `0` of struct `SharedAdmittedScalarExecutionDocumentV3` is private",
+        "document.0",
     ),
-    "d21_clone_scalar_execution_owner": ("E0599", "no method named `clone` found"),
-    "d22_read_canonical_files_name": (
+    "d21_clone_scalar_execution_owner": NegativeCase(
+        "E0599", "no method named `clone` found for struct `AdmittedScalarExecutionDocumentV3`",
+        "document.clone()",
+    ),
+    "d22_read_canonical_files_name": NegativeCase(
         "E0616", "field `source_name` of struct `AdmittedCanonicalFilesScalarReadV3` is private",
+        "read.source_name",
     ),
-    "d23_detach_canonical_files_read": (
+    "d23_detach_canonical_files_read": NegativeCase(
         "E0515", "cannot return value referencing function parameter `value`",
+        "value.canonical_files_scalar_read_v3()",
     ),
-    "d24_import_execution_projection": ("E0432", "no `ExecutionProjectionV3` in the root"),
-    "d25_read_shared_onelet_payload": (
+    "d24_import_execution_projection": NegativeCase(
+        "E0432", "unresolved import `quanta_gqlang_v2_frontend_contract::ExecutionProjectionV3`",
+        "use quanta_gqlang_v2_frontend_contract::ExecutionProjectionV3;",
+    ),
+    "d25_read_shared_onelet_payload": NegativeCase(
         "E0616", "field `0` of struct `SharedAdmittedOneLetExecutionDocumentV3` is private",
+        "document.0",
     ),
-    "d26_detach_onelet_composition_read": (
+    "d26_detach_onelet_composition_read": NegativeCase(
         "E0515", "cannot return value referencing function parameter `value`",
+        "value.composition_read_v3()",
     ),
-    "d27_detach_raw_relation_callback": ("E0599", "no method named `with_sealed_relation_v3` found"),
-    "d28_clone_safe_relation_read_as_dto": ("E0308", "mismatched types"),
-    "d29_detach_safe_relation_read": (
+    "d27_detach_raw_relation_callback": NegativeCase(
+        "E0599", "no method named `with_sealed_relation_v3` found for reference `&SharedAdmittedScalarExecutionDocumentV3`",
+        ".with_sealed_relation_v3(",
+    ),
+    "d28_clone_safe_relation_read_as_dto": NegativeCase(
+        "E0308", "mismatched types", ".clone()",
+        label="expected `ExecutionRelationV3`, found `ExecutionRelationReadV3<'_>`",
+    ),
+    "d29_detach_safe_relation_read": NegativeCase(
         "E0515", "cannot return value referencing function parameter `value`",
+        "value.relation_read_v3()",
     ),
-    "d30_clone_nested_operator_read_as_dto": ("E0308", "mismatched types"),
+    "d30_clone_nested_operator_read_as_dto": NegativeCase(
+        "E0308", "mismatched types", ".clone()",
+        label="expected `ExecutionRelationalOperatorV3`, found `ExecutionRelationalOperatorReadV3<'_>`",
+    ),
 }
 
 PUB_USE_RE = re.compile(r"pub use\s+([A-Za-z0-9_]+)::(?:\{([^}]*)\}|([A-Za-z0-9_]+))\s*;", re.DOTALL)
 GLOB_RE = re.compile(r"^[ \t]*pub use .*::\*", re.MULTILINE)
 MODULE_RE = re.compile(r"^[ \t]*pub mod", re.MULTILINE)
-FIXTURE_ANCHOR = "--> src/main.rs:"
 
 
 class InfrastructureError(RuntimeError):
@@ -514,15 +564,63 @@ def exact_path_dependency(dependencies: List[Dict[str, object]], name: str, path
     )
 
 
+def cargo_events(result: subprocess.CompletedProcess, stage: str) -> Iterator[dict]:
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise InfrastructureError("Cargo %s emitted invalid JSON: %s" % (stage, error)) from error
+        if not isinstance(event, dict):
+            raise InfrastructureError("Cargo %s emitted a non-object JSON event" % stage)
+        yield event
+
+
+def fixture_bin(event: dict, fixture: Path, name: str, source: Path) -> bool:
+    target = event.get("target")
+    manifest = event.get("manifest_path")
+    return (
+        isinstance(target, dict) and target.get("name") == name and target.get("kind") == ["bin"]
+        and isinstance(target.get("src_path"), str)
+        and Path(target["src_path"]).resolve() == source
+        and isinstance(manifest, str) and Path(manifest).resolve() == (fixture / "Cargo.toml").resolve()
+    )
+
+
+def positive_compile_errors(build: subprocess.CompletedProcess, fixture: Path) -> List[str]:
+    """Find compiler errors attributed to the exact fixture binary, not rendered stderr."""
+    source = (fixture / "src/main.rs").resolve()
+    failures = []
+    if build.returncode != 101:
+        return failures
+    for event in cargo_events(build, "positive build"):
+        if event.get("reason") != "compiler-message":
+            continue
+        diagnostic = event.get("message")
+        if not isinstance(diagnostic, dict) or diagnostic.get("level") != "error":
+            continue
+        if not fixture_bin(event, fixture, FIXTURE_PACKAGE, source):
+            return []
+        # Link and other tool failures lack a primary span in the fixture.
+        try:
+            error = fixture_source_error(diagnostic, fixture, source)
+        except InfrastructureError:
+            return []
+        if error is not None:
+            failures.append(error.message)
+    return failures
+
+
 def positive_outcome(
     build: subprocess.CompletedProcess,
     execution: Optional[subprocess.CompletedProcess],
+    fixture: Path,
 ) -> Tuple[str, str]:
     """Classify a fixture build separately from its runtime behavior."""
     if build.returncode != 0:
-        if FIXTURE_ANCHOR not in build.stderr:
-            return "infrastructure", "the repository tree does not compile for the fixture:\n%s" % build.stderr.strip()
-        return "violation", "positive program failed to compile"
+        errors = positive_compile_errors(build, fixture)
+        if errors:
+            return "violation", "positive program failed to compile: %s" % "; ".join(errors)
+        return "infrastructure", "Cargo did not build the positive fixture:\n%s" % build.stderr.strip()
     if execution is None:
         return "infrastructure", "the positive program was built but not executed"
     if execution.returncode != 0:
@@ -540,12 +638,8 @@ def positive_executable(build: subprocess.CompletedProcess, fixture: Path, targe
     candidates: List[Path] = []
     expected_source = (fixture / "src" / "main.rs").resolve()
     owned_target = target_dir.resolve()
-    for line in build.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise InfrastructureError("Cargo build emitted invalid JSON: %s" % error) from error
-        if not isinstance(message, dict) or message.get("reason") != "compiler-artifact":
+    for message in cargo_events(build, "positive build"):
+        if message.get("reason") != "compiler-artifact":
             continue
         target = message.get("target")
         if not isinstance(target, dict) or target.get("name") != FIXTURE_PACKAGE or target.get("kind") != ["bin"]:
@@ -800,74 +894,165 @@ def materialize_negative_bins(fixture: Path) -> Path:
     return bin_dir
 
 
+class PrimarySpan(NamedTuple):
+    start: int
+    end: int
+    label: Optional[str]
+
+
+class SourceDiagnostic(NamedTuple):
+    code: Optional[str]
+    message: str
+    spans: List[PrimarySpan]
+
+
+@dataclass
+class NegativeObservation:
+    compiled: bool = False
+    errors: List[SourceDiagnostic] = field(default_factory=list)
+
+
+RUSTC_ABORT_SUMMARY = re.compile(r"aborting due to \d+ previous errors?(?:; \d+ warnings? emitted)?")
+
+
+def fixture_source_error(diagnostic: dict, fixture: Path, source: Path) -> Optional[SourceDiagnostic]:
+    """Decode one rustc error. Only its own primary spans can witness a probe."""
+    message, spans, code = (diagnostic.get(key) for key in ("message", "spans", "code"))
+    if not isinstance(message, str) or not isinstance(spans, list):
+        raise InfrastructureError("invalid rustc error event for %s" % source.name)
+    if code is not None and (not isinstance(code, dict) or not isinstance(code.get("code"), str)):
+        raise InfrastructureError("invalid rustc error code for %s" % source.name)
+    if not spans and code is None and RUSTC_ABORT_SUMMARY.fullmatch(message):
+        return None
+
+    primary = []
+    for span in spans:
+        if not isinstance(span, dict) or span.get("is_primary") is not True:
+            continue
+        file_name, start, end, label = (
+            span.get(key) for key in ("file_name", "byte_start", "byte_end", "label")
+        )
+        if not isinstance(file_name, str) or (fixture / file_name).resolve() != source:
+            raise InfrastructureError("Cargo diagnostic is not anchored to %s" % source.name)
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end:
+            raise InfrastructureError("invalid rustc byte span for %s" % source.name)
+        if label is not None and not isinstance(label, str):
+            raise InfrastructureError("invalid rustc span label for %s" % source.name)
+        primary.append(PrimarySpan(start, end, label))
+    if not primary:
+        raise InfrastructureError("unattributed rustc error for %s: %s" % (source.name, message))
+    return SourceDiagnostic(code["code"] if code else None, message, primary)
+
+
 def negative_observations(
-    result: subprocess.CompletedProcess,
-    fixture: Path,
-) -> Dict[str, Dict[str, object]]:
-    """Attribute Cargo JSON terminal evidence to each exact privacy probe bin."""
-    observations: Dict[str, Dict[str, object]] = {
-        name: {"attempted": False, "compiled": False, "codes": set(), "rendered": []}
-        for name in NEGATIVE_CASES
-    }
-    for line in result.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise InfrastructureError("Cargo negative check emitted invalid JSON: %s" % error) from error
-        if not isinstance(message, dict):
-            raise InfrastructureError("Cargo negative check emitted a non-object JSON event")
+    result: subprocess.CompletedProcess, fixture: Path, names: Sequence[str],
+) -> Dict[str, NegativeObservation]:
+    """Require one complete Cargo batch and a terminal result for every requested bin."""
+    observations = {name: NegativeObservation() for name in names}
+    sources = {name: (fixture / "src/bin" / (name + ".rs")).resolve() for name in names}
+    finished = None
+    for message in cargo_events(result, "negative check"):
+        if finished is not None:
+            raise InfrastructureError("Cargo negative check emitted an event after build-finished")
         reason = message.get("reason")
+        if reason == "build-finished":
+            finished = message.get("success")
+            if not isinstance(finished, bool):
+                raise InfrastructureError("Cargo negative check reported an invalid build-finished status")
+            continue
         if reason not in {"compiler-message", "compiler-artifact"}:
             continue
         target = message.get("target")
         if not isinstance(target, dict):
             raise InfrastructureError("Cargo negative event has no target object")
-        name = target.get("name")
-        if name not in observations:
-            continue
-        expected_source = (fixture / "src" / "bin" / (name + ".rs")).resolve()
-        source = target.get("src_path")
-        if not isinstance(source, str) or Path(source).resolve() != expected_source:
-            raise InfrastructureError("Cargo negative target %s has the wrong source path" % name)
-        observation = observations[name]
-        observation["attempted"] = True
-        if reason == "compiler-artifact":
-            observation["compiled"] = True
-            continue
         diagnostic = message.get("message")
-        if not isinstance(diagnostic, dict) or diagnostic.get("level") != "error":
+        if reason == "compiler-message":
+            if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("level"), str):
+                raise InfrastructureError("Cargo negative event has no compiler diagnostic")
+            if diagnostic["level"] != "error":
+                continue
+        name = target.get("name")
+        if not isinstance(name, str):
+            raise InfrastructureError("Cargo negative event has no target name")
+        if name not in observations:
+            if reason == "compiler-message":
+                raise InfrastructureError(
+                    "Cargo negative check failed outside its probes (%s): %s"
+                    % (name, diagnostic.get("message"))
+                )
             continue
-        spans = diagnostic.get("spans")
-        if not isinstance(spans, list):
-            raise InfrastructureError("Cargo negative diagnostic has no span array")
-        # rustc emits an unspanned `aborting due to ...` terminal summary after
-        # the source-anchored diagnostic. It is not independent case evidence.
-        if not spans:
-            continue
-        if not any(
-            isinstance(span, dict)
-            and span.get("is_primary") is True
-            and isinstance(span.get("file_name"), str)
-            and (
-                Path(span["file_name"])
-                if Path(span["file_name"]).is_absolute()
-                else fixture / span["file_name"]
-            ).resolve() == expected_source
-            for span in spans
-        ):
+        source = target.get("src_path")
+        if not isinstance(source, str) or Path(source).resolve() != sources[name]:
+            raise InfrastructureError("Cargo negative target %s has the wrong source path" % name)
+        if not fixture_bin(message, fixture, name, sources[name]):
+            raise InfrastructureError("Cargo negative target %s is not a fixture bin" % name)
+        observation = observations[name]
+        if reason == "compiler-artifact":
+            if observation.compiled:
+                raise InfrastructureError("Cargo negative target %s emitted duplicate artifacts" % name)
+            observation.compiled = True
+        else:
+            error = fixture_source_error(diagnostic, fixture, sources[name])
+            if error is not None:
+                observation.errors.append(error)
+
+    if finished is None or result.returncode != (0 if finished else 101):
+        raise InfrastructureError(
+            "inconsistent Cargo negative batch status: exit=%d build-finished=%s"
+            % (result.returncode, finished)
+        )
+    for name, observation in observations.items():
+        if observation.compiled == bool(observation.errors):
             raise InfrastructureError(
-                "Cargo negative diagnostic for %s is not anchored to its probe source" % name
+                "Cargo negative target %s must emit either an artifact or source errors" % name
             )
-        code = diagnostic.get("code")
-        if isinstance(code, dict) and isinstance(code.get("code"), str):
-            observation["codes"].add(code["code"])
-        rendered = diagnostic.get("rendered")
-        if not isinstance(rendered, str):
-            rendered = diagnostic.get("message")
-        if not isinstance(rendered, str):
-            raise InfrastructureError("Cargo negative diagnostic has no rendered message")
-        observation["rendered"].append(rendered)
+    if finished != all(observation.compiled for observation in observations.values()):
+        raise InfrastructureError("Cargo negative batch status disagrees with its probe results")
     return observations
+
+
+def negative_anchor(content: bytes, source: Path, anchor: str) -> Tuple[int, int]:
+    needle = anchor.encode("utf-8")
+    start = content.find(needle)
+    if start < 0 or content.find(needle, start + 1) >= 0:
+        raise InfrastructureError("diagnostic anchor %r is not unique in %s" % (anchor, source.name))
+    return start, start + len(needle)
+
+
+def negative_matches(
+    case: NegativeCase, source: Path, errors: List[SourceDiagnostic],
+) -> Tuple[bool, bool, str]:
+    """Match code, message and location from the same error, never its rendering."""
+    content = source.read_bytes()
+    anchor_start, anchor_end = negative_anchor(content, source, case.anchor)
+    update_start, update_end = negative_anchor(content, source, "..base") if case.update_struct else (0, 0)
+    primary = []
+    for error in errors:
+        if any(span.end > len(content) for span in error.spans):
+            raise InfrastructureError("rustc error span is outside %s" % source.name)
+        # Struct update diagnoses each inherited private field at `..base`.
+        # They may accompany the explicit-field rejection, never replace it.
+        if case.update_struct and error.code == "E0451" and error.message != case.message and (
+            re.fullmatch(r"field `[^`]+` of struct `%s` is private" % case.update_struct, error.message)
+        ) and all(update_start <= span.start < span.end <= update_end for span in error.spans):
+            continue
+        primary.append(error)
+
+    if len(primary) > 1:
+        raise InfrastructureError("additional compiler errors for %s: %s" % (
+            source.name, "; ".join(error.message for error in primary),
+        ))
+    if not primary:
+        return False, False, "the explicit probe expression emitted no diagnostic"
+    (error,) = primary
+    at_anchor = any(
+        span.start < span.end and span.start < anchor_end and anchor_start < span.end
+        and (not case.label or span.label == case.label)
+        for span in error.spans
+    )
+    return error.code == case.code, error.message.startswith(case.message) and at_anchor, (
+        "%s %s at %s" % (error.code or "uncoded", error.message, error.spans)
+    )
 
 
 def offline_dependency_preflight() -> int:
@@ -1047,7 +1232,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "negative_executed": 0,
         "code_matched": 0,
         "needle_matched": 0,
-        "uncoded_expected": sum(1 for code, _ in NEGATIVE_CASES.values() if not code),
         "globs": 0,
         "pub_mods": 0,
         "allowlist_observed": 0,
@@ -1153,13 +1337,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # cargo-public-api needs nightly rustdoc. A moving `nightly` alias can
         # change the public surface independently of this source checkout.
         try:
-            public_api_nightly = read_lock()["public_api_nightly"]
+            toolchain_lock = read_lock()
+            public_api_nightly = toolchain_lock["public_api_nightly"]
         except (DoctorError, OSError) as error:
             raise InfrastructureError("invalid public API toolchain lock: %s" % error) from error
         public_api_env = cargo_env(
             REPOSITORY_ROOT / "target" / ("public-api-" + public_api_nightly),
             public_api_nightly,
         )
+        if not run_id:
+            # Integrated CI already verifies both versions in the doctor group.
+            for program, lock_key in (("cargo-public-api", "public_api"), ("rustc", "public_api_rustc")):
+                actual = program + " " + tool_version(program, REPOSITORY_ROOT, public_api_env)
+                if actual != toolchain_lock[lock_key]:
+                    raise InfrastructureError(
+                        "public API tool version mismatch: expected %r, observed %r"
+                        % (toolchain_lock[lock_key], actual)
+                    )
         cargo_version = tool_version("cargo", fixture, env)
         rustc_version = tool_version("rustc", fixture, env)
         trace("locked fixture cache: %s" % CACHE_ROOT)
@@ -1182,7 +1376,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             executable = positive_executable(build, fixture, CACHE_ROOT / "build")
             execution = run([str(executable)], cwd=fixture, env=env)
             counts["positive_executed"] = 1
-        outcome, message = positive_outcome(build, execution)
+        outcome, message = positive_outcome(build, execution, fixture)
         if outcome == "infrastructure":
             raise InfrastructureError(message)
         if outcome == "violation":
@@ -1209,74 +1403,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             violations.append("expected-code map names without a fixture: %s" % absent)
 
         if not absent and not unregistered:
-            materialize_negative_bins(fixture)
+            bin_dir = materialize_negative_bins(fixture)
+            names = sorted(NEGATIVE_CASES)
+            bins = [argument for name in names for argument in ("--bin", name)]
             result = run(
                 [
-                    "cargo", "check", "--locked", "--offline", "--bins", "--keep-going",
-                    "--message-format=json", "--color", "never",
+                    "cargo", "check", "--locked", "--offline", "--keep-going",
+                    "--message-format=json", "--color", "never", *bins,
                 ],
                 cwd=fixture,
                 env=env,
             )
-            observations = negative_observations(result, fixture)
-        else:
-            observations = {}
-
-        for name, (expected_code, expected_needle) in sorted(NEGATIVE_CASES.items()):
-            if name not in observations:
-                continue
-            observation = observations[name]
-            counts["negative_executed"] += 1
-            if not observation["attempted"]:
-                raise InfrastructureError("negative %s was not attempted by Cargo" % name)
-            rendered = "\n".join(observation["rendered"])
-            observed_codes = sorted(observation["codes"])
-            failed = bool(observation["rendered"])
-            if expected_code:
-                code_ok = failed and expected_code in observed_codes
-            else:
-                # No E-code is expected for this diagnostic: any coded error is
-                # a mismatch, and the needle below carries the assertion.
-                code_ok = failed and not observed_codes
-            needle_ok = failed and expected_needle in rendered
-            if observation["compiled"] and failed:
-                raise InfrastructureError(
-                    "negative %s emitted both a successful artifact and an error" % name
+            observations = negative_observations(result, fixture, names)
+            counts["negative_executed"] = len(observations)
+            for name, observation in observations.items():
+                if observation.compiled:
+                    violations.append("negative %s compiled: the leak is reachable" % name)
+                    continue
+                case = NEGATIVE_CASES[name]
+                code_ok, needle_ok, detail = negative_matches(
+                    case, bin_dir / (name + ".rs"), observation.errors,
                 )
-            if observation["compiled"] and not failed:
-                violations.append("negative %s compiled: the leak is reachable" % name)
-            elif not failed:
-                raise InfrastructureError(
-                    "negative %s produced no terminal compiler result" % name
-                )
-            if code_ok:
-                counts["code_matched"] += 1
-            else:
-                mismatches.append(
-                    "%s: expected %s, observed %s"
-                    % (
-                        name,
-                        expected_code or "no error code",
-                        ",".join(observed_codes) or "none",
+                counts["code_matched"] += int(code_ok)
+                counts["needle_matched"] += int(needle_ok)
+                if not code_ok or not needle_ok:
+                    mismatches.append(
+                        "%s: expected %s %r at %r with label %r, observed %s"
+                        % (name, case.code, case.message, case.anchor, case.label, detail)
                     )
-                )
-            if needle_ok:
-                counts["needle_matched"] += 1
-            else:
-                first_line = rendered.strip().splitlines()
-                mismatches.append(
-                    "%s: expected message %r, observed %r"
-                    % (name, expected_needle, first_line[0] if first_line else "")
-                )
-            trace(
-                "privacy probe %-27s exit=%d expected=%s observed=%s"
-                % (
-                    name,
-                    1 if failed else 0,
-                    expected_code or "uncoded",
-                    ",".join(observed_codes) or "none",
-                )
-            )
+                trace("privacy probe %-27s %s" % (name, detail))
 
         if counts["negative_executed"] != counts["negative_selected"]:
             violations.append(
@@ -1401,13 +1556,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         % (counts["negative_selected"], counts["negative_executed"])
     )
     say(
-        "compile_fail    selected=%d executed=%d code_matched=%d needle_matched=%d uncoded_expected=%d"
+        "compile_fail    selected=%d executed=%d code_matched=%d needle_matched=%d"
         % (
             counts["negative_selected"],
             counts["negative_executed"],
             counts["code_matched"],
             counts["needle_matched"],
-            counts["uncoded_expected"],
         )
     )
     say(

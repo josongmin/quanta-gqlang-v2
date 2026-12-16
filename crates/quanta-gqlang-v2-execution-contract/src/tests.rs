@@ -5,6 +5,16 @@ use quanta_gqlang_v2_sema::{
 };
 
 #[test]
+fn execution_operator_kind_has_its_own_nominal_type() {
+    use std::any::TypeId;
+
+    assert_ne!(
+        TypeId::of::<ExecutionOperatorKindV3>(),
+        TypeId::of::<quanta_gqlang_v2_sema::OperatorSemanticKindV2>()
+    );
+}
+
+#[test]
 fn relation_reads_preserve_issued_source_order_and_borrow_original_storage() {
     let mut dto = relation();
     dto.root.limit = Some(17);

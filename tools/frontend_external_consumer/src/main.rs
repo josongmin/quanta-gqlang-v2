@@ -1847,6 +1847,13 @@ fn main() {
         .expect("closed registry")
         .expect("RepoPath inequality");
     assert_eq!(descriptor.kind(), ExecutionOperatorKindV3::NotEqual);
+    assert_eq!(descriptor.kind().symbol(), "!=");
+    use ExecutionOperatorKindV3 as Kind;
+    exhaustive_unit_enum!(descriptor.kind();
+        Kind::UnaryNegate, Kind::UnaryPositive, Kind::Not, Kind::Add, Kind::Subtract,
+        Kind::Multiply, Kind::Divide, Kind::Remainder, Kind::And, Kind::Or, Kind::Xor,
+        Kind::Concat, Kind::Less, Kind::LessEqual, Kind::Greater, Kind::GreaterEqual,
+        Kind::Equal, Kind::NotEqual);
     assert_eq!(
         descriptor.operand_types(),
         &[

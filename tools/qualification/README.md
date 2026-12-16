@@ -138,8 +138,11 @@ The curated public roots and privacy probes are pinned in
 `tools/test_frontend_external_consumer.py` and checked against the current
 facade. The gate reconciles selected and executed probe counts. The negative
 probes are stable Cargo bins checked in one `--keep-going`
-JSON run, then reconciled by exact target source, error code, and diagnostic
-text. Its public-API probe uses a target directory isolated by the pinned dated
+JSON run. The gate checks Cargo's exit and terminal event, then requires an
+artifact or a source error for each selected bin. A rejection must match the
+code, message, and forbidden expression's primary byte span on the same rustc
+diagnostic. Struct updates can additionally report the inherited private fields
+at `..base`. Its public-API probe uses a target directory isolated by the pinned dated
 nightly. The standalone
 gate compares its own input bytes and Git status shape, but cannot detect an
 in-place content edit to every already-dirty foreign file. Only
